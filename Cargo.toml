@@ -1,8 +1,17 @@
 [workspace]
 members = ["crates/urn-browser"]
-resolver = "2"
+resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.0-dev"
 edition = "2024"
 license = "MPL-2.0"
+
+[profile.dev-optimized]
+inherits = "dev"
+opt-level = 1
+debug = 0
+
+[patch.crates-io]
+servo-net = { path = "../urn-engine/upstream/vendor/servo-net-0.8.0" }
+servo-constellation = { path = "../urn-engine/upstream/vendor/servo-constellation-0.8.0" }
