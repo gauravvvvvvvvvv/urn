@@ -6,6 +6,7 @@ license.workspace = true
 
 [features]
 default = ["servo-multiprocess", "brave-content-blocking"]
+persistent-profile = ["urn-engine/persistent-profile"]
 servo-multiprocess = ["urn-engine/servo-multiprocess"]
 brave-content-blocking = ["urn-engine/brave-content-blocking"]
 
