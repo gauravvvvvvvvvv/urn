@@ -33,7 +33,7 @@ def git(repo, *args):
     ).strip()
 
 
-def check_engine():
+def check_engine(persistent):
     pin = tomllib.loads((ROOT / "engine.lock").read_text(encoding="utf-8"))
     require(ENGINE.is_dir(), "Expected the existing sibling urn-engine checkout.")
     revision = git(ENGINE, "rev-parse", "HEAD")
@@ -44,7 +44,10 @@ def check_engine():
     require(result.returncode == 0, "Engine checkout does not contain the required native-preview revision.")
     root_manifest = tomllib.loads((ENGINE / "Cargo.toml").read_text(encoding="utf-8"))
     browser_manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
-    for name, directory in PATCHES.items():
+    patches = dict(PATCHES)
+    if persistent:
+        patches['servo-storage'] = 'servo-storage-0.8.0'
+    for name, directory in patches.items():
         expected = ENGINE / "upstream" / "vendor" / directory
         require((expected / "Cargo.toml").is_file(),
                 f"Missing {name} vendor source; use the engine's documented guarded patch installers.")
@@ -63,7 +66,7 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def build(profile, allow_network, refresh_lock, log):
+def build(profile, allow_network, refresh_lock, log, persistent):
     env = os.environ.copy()
     env.setdefault("CARGO_BUILD_JOBS", "1")
     env.setdefault("CARGO_TARGET_DIR", str(ENGINE / "target"))
@@ -80,6 +83,8 @@ def build(profile, allow_network, refresh_lock, log):
             "Unexpected CARGO_BUILD_TARGET.")
     cmd = ["cargo", "build", "-p", "urn-browser", "--profile", profile,
            "--message-format=json-render-diagnostics"]
+    if persistent:
+        cmd.extend(["--features", "persistent-profile"])
     if not allow_network:
         cmd.append("--offline")
     if not fresh and not refresh_lock:
@@ -111,12 +116,14 @@ def build(profile, allow_network, refresh_lock, log):
     return exe, angle
 
 
-def test_browser(profile, angle, allow_network, log):
+def test_browser(profile, angle, allow_network, log, persistent):
     env = os.environ.copy()
     env.setdefault("CARGO_BUILD_JOBS", "1")
     env.setdefault("CARGO_TARGET_DIR", str(ENGINE / "target"))
     env["PATH"] = str(angle) + os.pathsep + env.get("PATH", "")
     cmd = ["cargo", "test", "--locked", "-p", "urn-browser", "--profile", profile]
+    if persistent:
+        cmd.extend(["--features", "persistent-profile"])
     if not allow_network:
         cmd.append("--offline")
     print(" ".join(cmd), flush=True)
@@ -131,7 +138,7 @@ def test_browser(profile, angle, allow_network, log):
         require(proc.wait() == 0, f"Browser unit tests failed; see {log}.")
 
 
-def stage(exe, angle, profile, revision, destination):
+def stage(exe, angle, profile, revision, destination, persistent):
     destination.mkdir()
     sources = {
         "urn-browser.exe": exe,
@@ -163,7 +170,7 @@ def stage(exe, angle, profile, revision, destination):
         "engine_revision": revision,
         "browser_dirty": bool(git(ROOT, "status", "--porcelain")),
         "engine_dirty": bool(git(ENGINE, "status", "--porcelain")),
-        "profile": profile, "features": FEATURES, "sha256": hashes,
+        "profile": profile, "features": FEATURES + (["persistent-profile"] if persistent else []), "sha256": hashes,
     }
     (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     for name, checksum in hashes.items():
@@ -176,17 +183,18 @@ def main():
     parser.add_argument("--profile", choices=("dev", "dev-optimized", "release"), default="dev")
     parser.add_argument("--allow-network", action="store_true", help="Permit Cargo dependency downloads.")
     parser.add_argument("--refresh-lock", action="store_true", help="Allow Cargo to reconcile a stale browser lockfile.")
+    parser.add_argument("--persistent-profile", action="store_true", help="Require the reviewed storage override and build with persistent-profile.")
     parser.add_argument("--test", action="store_true", help="Run locked browser unit tests using the built ANGLE runtime.")
     args = parser.parse_args()
     require(sys.platform == "win32" and sys.maxsize > 2**32, "Use x64 Python on Windows in the existing compiler shell.")
-    revision = check_engine()
+    revision = check_engine(args.persistent_profile)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     preview = ROOT / "target/preview"
     preview.mkdir(parents=True, exist_ok=True)
-    exe, angle = build(args.profile, args.allow_network, args.refresh_lock, preview / f"{stamp}.log")
+    exe, angle = build(args.profile, args.allow_network, args.refresh_lock, preview / f"{stamp}.log", args.persistent_profile)
     if args.test:
-        test_browser(args.profile, angle, args.allow_network, preview / f"{stamp}-tests.log")
-    stage(exe, angle, args.profile, revision, preview / stamp)
+        test_browser(args.profile, angle, args.allow_network, preview / f"{stamp}-tests.log", args.persistent_profile)
+    stage(exe, angle, args.profile, revision, preview / stamp, args.persistent_profile)
 
 
 if __name__ == "__main__":
