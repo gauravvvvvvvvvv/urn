@@ -83,7 +83,7 @@ impl ApplicationHandler<HostEvent> for App {
         }
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, event: HostEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: HostEvent) {
         let Some(host) = &mut self.host else { return };
         match event {
             HostEvent::Wake => {
@@ -92,6 +92,11 @@ impl ApplicationHandler<HostEvent> for App {
                 host.wake_pending.store(false, Ordering::Release);
                 host.poll();
             },
+            HostEvent::Command(toolbar::SPLIT_TOGGLE) => {
+                if let Err(error) = host.toggle_split(event_loop) {
+                    host.toolbar.status(&error.to_string());
+                }
+            }
             HostEvent::Command(command) => {
                 if let Err(error) = host.command(command) {
                     host.toolbar.status(&error.to_string());
@@ -113,10 +118,10 @@ impl ApplicationHandler<HostEvent> for App {
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => host.resize(),
                 _ => {}
             }
-        } else if id == host.page.id()
-            && let Err(error) = host.page_event(event)
-        {
-            host.toolbar.status(&error.to_string());
+        } else if id == host.page.id() {
+            if let Err(error) = host.page_event(event) { host.toolbar.status(&error.to_string()); }
+        } else if host.split.as_ref().is_some_and(|pane| pane.window.id() == id) {
+            if let Err(error) = host.split_event(event) { host.toolbar.status(&error.to_string()); }
         }
     }
 }
@@ -136,11 +141,22 @@ struct Tab {
     awaiting_initial_url: bool,
 }
 
+struct SplitPane {
+    id: ViewId,
+    window: Arc<Window>,
+    pointer: Point,
+    modifiers: ModifiersState,
+    composing: bool,
+    crashed: bool,
+    occluded: bool,
+}
+
 struct Host {
     // Destroy the compositor and remove native subclasses before dropping the windows.
     engine: Box<dyn Session>,
     toolbar: Toolbar,
     page: Arc<Window>,
+    split: Option<SplitPane>,
     parent: Window,
     views: Vec<Tab>,
     recently_closed: RecentlyClosed,
@@ -194,7 +210,7 @@ impl Host {
         };
         let page = Arc::new(event_loop.create_window(attributes)?);
         page.set_ime_allowed(true);
-        let viewport = Self::layout(&parent, &toolbar, &page)?;
+        let (viewport, _) = Self::layout(&parent, &toolbar, &page, None)?;
         page.set_visible(true);
         let wake_pending = Arc::new(AtomicBool::new(false));
         let pending = wake_pending.clone();
@@ -216,6 +232,7 @@ impl Host {
             engine,
             toolbar,
             page,
+            split: None,
             parent,
             viewport,
             views: Vec::new(),
@@ -271,20 +288,26 @@ impl Host {
         parent: &Window,
         toolbar: &Toolbar,
         page: &Window,
-    ) -> Result<Viewport, Box<dyn Error>> {
+        split: Option<&Window>,
+    ) -> Result<(Viewport, Option<Viewport>), Box<dyn Error>> {
         let size = parent.inner_size();
         let scale = parent.scale_factor();
         let toolbar_height = toolbar.layout(size.width as i32, scale);
         let height = size.height.saturating_sub(toolbar_height as u32).max(1);
         let width = size.width.max(1);
-        toolbar::move_window(
-            toolbar::hwnd(page)?,
-            0,
-            toolbar_height,
-            width as i32,
-            height as i32,
-        );
-        Ok(Viewport::new(width, height, scale as f32)?)
+        let (left, right) = if split.is_some() {
+            crate::split_layout::pane_widths(width, (6.0 * scale).round() as u32)
+                .ok_or(EngineError::InvalidViewport)?
+        } else { (width, 0) };
+        let primary = Viewport::new(left, height, scale as f32)?;
+        let secondary = if let Some(window) = split {
+            let viewport = Viewport::new(right, height, scale as f32)?;
+            toolbar::move_window(toolbar::hwnd(window)?, (width - right) as i32,
+                toolbar_height, right as i32, height as i32);
+            Some(viewport)
+        } else { None };
+        toolbar::move_window(toolbar::hwnd(page)?, 0, toolbar_height, left as i32, height as i32);
+        Ok((primary, secondary))
     }
 
     fn resize(&mut self) {
@@ -292,10 +315,13 @@ impl Host {
         if self.minimized {
             return;
         }
-        let resized = Self::layout(&self.parent, &self.toolbar, &self.page).and_then(|viewport| {
+        let resized = Self::layout(&self.parent, &self.toolbar, &self.page,
+            self.split.as_ref().map(|pane| pane.window.as_ref())).and_then(|(viewport, secondary)| {
             self.viewport = viewport;
-            for tab in &self.views {
-                self.engine.resize(tab.id, viewport)?;
+            for tab in &self.views { self.engine.resize(tab.id, viewport)?; }
+            if let (Some(pane), Some(size)) = (&self.split, secondary) {
+                self.engine.resize(pane.id, size)?;
+                pane.window.request_redraw();
             }
             Ok(())
         });
@@ -303,6 +329,143 @@ impl Host {
             Ok(()) => { self.strip_dirty = true; self.refresh_strip(); self.page.request_redraw(); },
             Err(error) => self.toolbar.status(&error.to_string()),
         }
+    }
+
+    fn toggle_split(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn Error>> {
+        if let Some(pane) = &self.split {
+            self.engine.destroy_view(pane.id)?;
+            self.split = None;
+            self.toolbar.set_split_visible(false);
+            self.resize();
+            self.focus_page()?;
+            return Ok(());
+        }
+        let target = self.active.and_then(|index| self.views[index].url.clone())
+            .unwrap_or_else(|| Url::parse("about:blank").expect("static URL"));
+        let parent_handle = self.parent.window_handle()?.as_raw();
+        // SAFETY: The parent outlives the independent child and rendering context.
+        let attrs = unsafe {
+            Window::default_attributes().with_title("").with_decorations(false)
+                .with_resizable(false).with_visible(false).with_parent_window(Some(parent_handle))
+        };
+        let window = Arc::new(event_loop.create_window(attrs)?);
+        window.set_ime_allowed(true);
+        self.toolbar.set_split_visible(true);
+        let result = (|| -> Result<SplitPane, Box<dyn Error>> {
+            let (_, viewport) = Self::layout(&self.parent, &self.toolbar, &self.page, Some(&window))?;
+            let id = self.engine.create_native_auxiliary(Box::new(window.clone()),
+                viewport.ok_or(EngineError::InvalidViewport)?)?;
+            if let Err(error) = self.engine.show_auxiliary(id, true)
+                .and_then(|_| self.engine.navigate(id, &target).map(|_| ())) {
+                let _ = self.engine.destroy_view(id);
+                return Err(error.into());
+            }
+            Ok(SplitPane { id, window, pointer: Point { x: 0.0, y: 0.0 },
+                modifiers: ModifiersState::empty(), composing: false, crashed: false, occluded: false })
+        })();
+        match result {
+            Ok(pane) => {
+                self.toolbar.set_split_address(target.as_str());
+                pane.window.set_visible(true);
+                self.split = Some(pane);
+                self.resize();
+                Ok(())
+            }
+            Err(error) => {
+                self.toolbar.set_split_visible(false);
+                self.resize();
+                Err(error)
+            }
+        }
+    }
+
+    fn split_event(&mut self, event: WindowEvent) -> Result<(), EngineError> {
+        let Some(pane) = &mut self.split else { return Ok(()) };
+        let id = pane.id;
+        match event {
+            WindowEvent::Occluded(value) => {
+                pane.occluded = value;
+                if !value { pane.window.request_redraw(); }
+                return Ok(());
+            }
+            WindowEvent::RedrawRequested => {
+                if !pane.occluded && !self.minimized { self.engine.present(id)?; }
+                return Ok(());
+            }
+            _ if pane.crashed => return Ok(()),
+            _ => {}
+        }
+        let input = match event {
+            WindowEvent::Focused(value) => {
+                if !value && pane.composing {
+                    pane.composing = false;
+                    self.engine.input(id, Input::Composition(CompositionEvent {
+                        state: CompositionState::End, data: String::new(),
+                    }))?;
+                }
+                return self.engine.focus(id, value);
+            }
+            WindowEvent::ModifiersChanged(value) => { pane.modifiers = value.state(); return Ok(()); }
+            WindowEvent::CursorMoved { position, .. } => {
+                pane.pointer = Point { x: position.x as f32, y: position.y as f32 };
+                Input::PointerMoved(pane.pointer)
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button = match button {
+                    NativeButton::Left => MouseButton::Left,
+                    NativeButton::Middle => MouseButton::Middle,
+                    NativeButton::Right => MouseButton::Right,
+                    _ => return Ok(()),
+                };
+                let pressed = state == ElementState::Pressed;
+                if pressed {
+                    let hwnd = toolbar::hwnd(&pane.window).map_err(|_| EngineError::BackendFailed("split focus"))?;
+                    unsafe { SetFocus(hwnd) };
+                }
+                Input::PointerButton { point: pane.pointer, button, pressed }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (dx, dy) = match delta {
+                    MouseScrollDelta::LineDelta(x,y) => (f64::from(x)*38.0, f64::from(y)*38.0),
+                    MouseScrollDelta::PixelDelta(p) => (p.x,p.y),
+                };
+                Input::Wheel { point: pane.pointer, dx, dy, lines: false }
+            }
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } =>
+                Input::Keyboard(keyboard(event, pane.modifiers, pane.composing)),
+            WindowEvent::Ime(ime) => {
+                match ime {
+                    Ime::Preedit(text, _) => {
+                        if !pane.composing {
+                            pane.composing = true;
+                            self.engine.input(id, Input::Composition(CompositionEvent {
+                                state: CompositionState::Start, data: String::new(),
+                            }))?;
+                        }
+                        Input::Composition(CompositionEvent { state: CompositionState::Update, data: text })
+                    }
+                    Ime::Commit(text) => {
+                        if !pane.composing {
+                            self.engine.input(id, Input::Composition(CompositionEvent {
+                                state: CompositionState::Start, data: String::new(),
+                            }))?;
+                        }
+                        self.engine.input(id, Input::Composition(CompositionEvent {
+                            state: CompositionState::Update, data: text.clone(),
+                        }))?;
+                        pane.composing = false;
+                        Input::Composition(CompositionEvent { state: CompositionState::End, data: text })
+                    }
+                    Ime::Disabled if pane.composing => {
+                        pane.composing = false;
+                        Input::Composition(CompositionEvent { state: CompositionState::End, data: String::new() })
+                    }
+                    _ => return Ok(()),
+                }
+            }
+            _ => return Ok(()),
+        };
+        self.engine.input(id, input)
     }
 
     fn active_id(&self) -> Option<ViewId> {
@@ -731,6 +894,17 @@ impl Host {
                 self.library_dirty = true;
                 self.toolbar.status("Recent pages cleared");
             }
+            toolbar::SPLIT_GO => {
+                let target = navigation_target(&self.toolbar.split_address())?;
+                if let Some(pane) = &self.split {
+                    if pane.crashed {
+                        self.toolbar.status("Right pane crashed; close and reopen it");
+                    } else {
+                        self.engine.navigate(pane.id, &target)?;
+                        self.toolbar.set_split_address(target.as_str());
+                    }
+                }
+            }
             toolbar::GO => {
                 let typed = self.toolbar.address();
                 let url = navigation_target(&typed)?;
@@ -751,6 +925,20 @@ impl Host {
             match event {
                 Event::BackendError(error) => self.toolbar.status(&error.to_string()),
                 Event::View { id, event } => {
+                    if let Some(pane) = &mut self.split && pane.id == id {
+                        match event {
+                            ViewEvent::FrameReady if !pane.occluded && !self.minimized => pane.window.request_redraw(),
+                            ViewEvent::CursorChanged(cursor) => set_cursor(&pane.window, cursor),
+                            ViewEvent::UrlChanged(url) if !pane.crashed && RequestPolicy::default().allows_url(&url)
+                                && !self.toolbar.split_address_has_focus() => self.toolbar.set_split_address(url.as_str()),
+                            ViewEvent::Crashed => {
+                                pane.crashed = true;
+                                self.toolbar.status("Right pane crashed; close and reopen it");
+                            }
+                            _ => {}
+                        }
+                        continue;
+                    }
                     let Some(index) = self.views.iter().position(|tab| tab.id == id) else {
                         continue;
                     };
