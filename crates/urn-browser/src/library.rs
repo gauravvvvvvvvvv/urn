@@ -141,12 +141,16 @@ impl Library {
         Ok(added)
     }
 
-    pub fn visit(&mut self, url: &Url, title: Option<&str>) {
+    /// True only if the ordered recent-page collection changed. Hosts can
+    /// avoid rebuilding native list controls for duplicate load notifications.
+    pub fn visit(&mut self, url: &Url, title: Option<&str>) -> bool {
         if let Some(entry) = Entry::new(url, title) {
-            if self.data.history.first() == Some(&entry) { return; }
+            if self.data.history.first() == Some(&entry) { return false; }
             self.data.visit(entry);
             self.dirty = true;
+            return true;
         }
+        false
     }
 
     pub fn clear_history(&mut self) {
@@ -177,8 +181,9 @@ mod tests {
         assert!(library.toggle_bookmark(&a, Some("a")).unwrap());
         assert!(library.contains(&a));
         assert!(!library.toggle_bookmark(&a, None).unwrap());
-        library.visit(&a, Some("A"));
-        library.visit(&b, Some("B"));
+        assert!(library.visit(&a, Some("A")));
+        assert!(!library.visit(&a, Some("A")));
+        assert!(library.visit(&b, Some("B")));
         library.visit(&a, Some("updated"));
         assert_eq!(library.history().len(), 2);
         assert_eq!(library.history()[0].title, "updated");
