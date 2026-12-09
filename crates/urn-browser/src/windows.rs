@@ -33,6 +33,8 @@ use crate::console_log::ConsoleLog;
 pub enum HostEvent {
     Wake,
     Command(u16),
+    #[cfg(feature = "owned-download")]
+    DownloadFinished(crate::download_consent::DownloadOutcome),
 }
 
 pub fn run() -> Result<(), Box<dyn Error>> {
@@ -92,6 +94,17 @@ impl ApplicationHandler<HostEvent> for App {
                 host.wake_pending.store(false, Ordering::Release);
                 host.poll();
             },
+            #[cfg(feature = "owned-download")]
+            HostEvent::DownloadFinished(outcome) => {
+                if host.download_job.take().is_some() {
+                    use crate::download_consent::DownloadOutcome;
+                    host.toolbar.status(match outcome {
+                        DownloadOutcome::Saved => "Attachment saved with Windows zone marker",
+                        DownloadOutcome::Cancelled => "Attachment cancelled",
+                        DownloadOutcome::Failed => "Attachment failed; no completed file published",
+                    });
+                }
+            },
             HostEvent::Command(command) => {
                 if let Err(error) = host.command(command) {
                     host.toolbar.status(&error.to_string());
@@ -137,6 +150,11 @@ struct Tab {
 }
 
 struct Host {
+    // Cancel and join before the engine and native windows are destroyed.
+    #[cfg(feature = "owned-download")]
+    download_job: Option<crate::download_consent::DownloadJob>,
+    #[cfg(feature = "owned-download")]
+    download_proxy: EventLoopProxy<HostEvent>,
     // Destroy the compositor and remove native subclasses before dropping the windows.
     engine: Box<dyn Session>,
     toolbar: Toolbar,
@@ -198,6 +216,8 @@ impl Host {
         page.set_visible(true);
         let wake_pending = Arc::new(AtomicBool::new(false));
         let pending = wake_pending.clone();
+        #[cfg(feature = "owned-download")]
+        let download_proxy = proxy.clone();
         let config = EngineConfig {
             experimental_multiprocess: std::env::var_os("URN_EXPERIMENTAL_MULTIPROCESS").is_some(),
             #[cfg(feature = "brave-content-blocking")]
@@ -213,6 +233,10 @@ impl Host {
         let engine = Box::new(start_windowed(config, page.clone(), viewport)?);
         toolbar.enable_stop(engine.capabilities().stop);
         let mut host = Self {
+            #[cfg(feature = "owned-download")]
+            download_job: None,
+            #[cfg(feature = "owned-download")]
+            download_proxy,
             engine,
             toolbar,
             page,
@@ -616,6 +640,38 @@ impl Host {
     }
 
     fn command(&mut self, action: u16) -> Result<(), EngineError> {
+        #[cfg(feature = "owned-download")]
+        if matches!(action, toolbar::SAVE_ATTACHMENT | toolbar::CANCEL_ATTACHMENT) {
+            if !self.toolbar.address_has_focus() { return Ok(()); }
+            if action == toolbar::CANCEL_ATTACHMENT {
+                self.toolbar.status(match self.download_job.as_ref() {
+                    Some(job) if job.cancel() => "Cancelling attachment",
+                    Some(_) => "Attachment already completing or cancelled",
+                    None => "No active attachment",
+                });
+                return Ok(());
+            }
+            if self.download_job.is_some() {
+                self.toolbar.status("One attachment at a time; Ctrl+Shift+Backspace cancels");
+                return Ok(());
+            }
+            let typed = self.toolbar.address();
+            let url = Url::parse(typed.trim()).map_err(|_| EngineError::InvalidUrl)?;
+            let owner = toolbar::hwnd(&self.parent)
+                .map_err(|_| EngineError::BackendFailed("native Save As owner"))?;
+            let proxy = self.download_proxy.clone();
+            match crate::download_consent::start_direct_job(owner, &url, self.engine.as_mut(), move |outcome| {
+                let _ = proxy.send_event(HostEvent::DownloadFinished(outcome));
+            }) {
+                Ok(Some(job)) => {
+                    self.download_job = Some(job);
+                    self.toolbar.status("Saving attachment; focus address and Ctrl+Shift+Backspace to cancel");
+                },
+                Ok(None) => self.toolbar.status("Save As cancelled; no request sent"),
+                Err(_) => self.toolbar.status("Attachment could not start"),
+            }
+            return Ok(());
+        }
         let Some(id) = self.active_id() else {
             return Ok(());
         };
