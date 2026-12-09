@@ -107,6 +107,37 @@ pub(crate) fn choose(owner: HWND, source: &Url) -> io::Result<Option<Destination
     destination(&path, source.clone()).map(Some)
 }
 
+/// Native UI-thread orchestration for an already identified trusted request.
+/// The closure must bind request ID and pipeline in the original-fetch grant
+/// service; it must not initiate a second HTTP request. The normal navigation
+/// service has not yet been connected to this entry point.
+///
+/// Retain the returned JoinHandle until completion. A single host-owned job
+/// should be permitted at a time by the eventual caller.
+pub(crate) fn approve_and_start(
+    owner: HWND,
+    source: &Url,
+    id: u64,
+    limit: u64,
+    register: impl FnOnce(&Url, u64) -> io::Result<std::sync::mpsc::Receiver<servo_net::urn_original_stream::Message>>,
+    revoke: impl FnOnce(),
+) -> io::Result<Option<std::thread::JoinHandle<io::Result<PathBuf>>>> {
+    if id == 0 || limit == 0 || limit > 8 * 1024 * 1024 * 1024 {
+        return Err(invalid("Invalid attachment job"));
+    }
+    let Some(selected) = choose(owner, source)? else { return Ok(None); };
+    let channel = register(selected.source(), limit)?;
+    let (directory, name) = selected.into_parts();
+    match std::thread::Builder::new().name("URNDownload".into()).spawn(move || {
+        crate::original_fetch_consumer::receive(
+            channel, id, &directory, &name, limit, std::time::Duration::from_secs(600), true,
+        )
+    }) {
+        Ok(worker) => Ok(Some(worker)),
+        Err(error) => { revoke(); Err(error) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
