@@ -41,6 +41,9 @@ pub const TOGGLE_BOOKMARK: u16 = 15;
 pub const BOOKMARKS: u16 = 16;
 pub const HISTORY: u16 = 17;
 pub const CLEAR_HISTORY: u16 = 18;
+pub const ZOOM_IN: u16 = 19;
+pub const ZOOM_OUT: u16 = 20;
+pub const ZOOM_RESET: u16 = 21;
 
 pub fn hwnd(window: &Window) -> io::Result<HWND> {
     match window.window_handle().map(|handle| handle.as_raw()) {
@@ -105,6 +108,7 @@ unsafe extern "system" fn on_message(
             let key = match wparam as u16 {
                 0x4c => "L", 0x44 => "D", 0x54 => "T", 0x57 => "W", 0x52 => "R",
                 VK_TAB => "Tab", VK_F5 => "F5", VK_LEFT => "Left", VK_RIGHT => "Right",
+                0xbb | 0x6b => "Plus", 0xbd | 0x6d => "Minus", 0x30 | 0x60 => "Zero",
                 _ => "",
             };
             // SAFETY: These query the registering UI thread's keyboard state.
