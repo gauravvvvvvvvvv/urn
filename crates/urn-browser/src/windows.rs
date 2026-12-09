@@ -188,6 +188,9 @@ struct Host {
     console_dirty: bool,
     network_recording: bool,
     temporary: bool,
+    split_percent: u32,
+    next_outline: u64,
+    pending_outline: Option<(ViewId, u64)>,
 }
 
 impl Host {
@@ -219,7 +222,7 @@ impl Host {
         };
         let page = Arc::new(event_loop.create_window(attributes)?);
         page.set_ime_allowed(true);
-        let (viewport, _) = Self::layout(&parent, &toolbar, &page, None)?;
+        let (viewport, _) = Self::layout(&parent, &toolbar, &page, None, 50)?;
         page.set_visible(true);
         let wake_pending = Arc::new(AtomicBool::new(false));
         let pending = wake_pending.clone();
@@ -267,6 +270,9 @@ impl Host {
             console_dirty: false,
             network_recording: false,
             temporary,
+            split_percent: 50,
+            next_outline: 1,
+            pending_outline: None,
         };
         let restored = host.session_store.as_ref().and_then(|store| store.initial().cloned());
         if let Some(snapshot) = restored {
@@ -300,6 +306,7 @@ impl Host {
         toolbar: &Toolbar,
         page: &Window,
         split: Option<&Window>,
+        split_percent: u32,
     ) -> Result<(Viewport, Option<Viewport>), Box<dyn Error>> {
         let size = parent.inner_size();
         let scale = parent.scale_factor();
@@ -307,7 +314,7 @@ impl Host {
         let height = size.height.saturating_sub(toolbar_height as u32).max(1);
         let width = size.width.max(1);
         let (left, right) = if split.is_some() {
-            crate::split_layout::pane_widths(width, (6.0 * scale).round() as u32)
+            crate::split_layout::pane_widths_ratio(width, (6.0 * scale).round() as u32, split_percent)
                 .ok_or(EngineError::InvalidViewport)?
         } else { (width, 0) };
         let primary = Viewport::new(left, height, scale as f32)?;
@@ -327,7 +334,7 @@ impl Host {
             return;
         }
         let resized = Self::layout(&self.parent, &self.toolbar, &self.page,
-            self.split.as_ref().map(|pane| pane.window.as_ref())).and_then(|(viewport, secondary)| {
+            self.split.as_ref().map(|pane| pane.window.as_ref()), self.split_percent).and_then(|(viewport, secondary)| {
             self.viewport = viewport;
             for tab in &self.views { self.engine.resize(tab.id, viewport)?; }
             if let (Some(pane), Some(size)) = (&self.split, secondary) {
@@ -363,7 +370,7 @@ impl Host {
         window.set_ime_allowed(true);
         self.toolbar.set_split_visible(true);
         let result = (|| -> Result<SplitPane, Box<dyn Error>> {
-            let (_, viewport) = Self::layout(&self.parent, &self.toolbar, &self.page, Some(&window))?;
+            let (_, viewport) = Self::layout(&self.parent, &self.toolbar, &self.page, Some(&window), self.split_percent)?;
             let id = self.engine.create_native_auxiliary(Box::new(window.clone()),
                 viewport.ok_or(EngineError::InvalidViewport)?)?;
             if let Err(error) = self.engine.show_auxiliary(id, true)
@@ -799,6 +806,9 @@ impl Host {
         let Some(id) = self.active_id() else {
             return Ok(());
         };
+        // Invalidate pending inspector results for intervening chrome commands.
+        // No result is allowed to follow a tab switch or navigation command.
+        self.pending_outline = None;
         match action {
             toolbar::FOCUS_ADDRESS => self.toolbar.focus_address(),
             toolbar::NEXT_VIEW | toolbar::PREVIOUS_VIEW => {
@@ -861,6 +871,41 @@ impl Host {
                 let target = self.active.and_then(|i| self.views.get(i)).and_then(|t| t.url.clone());
                 self.create_tab(target)?;
                 self.switch_to(self.views.len() - 1)?;
+            }
+            toolbar::SPLIT_NARROWER | toolbar::SPLIT_WIDER => {
+                if self.split.is_some() {
+                    self.split_percent = if action == toolbar::SPLIT_NARROWER {
+                        self.split_percent.saturating_sub(5).max(25)
+                    } else { (self.split_percent+5).min(75) };
+                    self.resize();
+                }
+            }
+            toolbar::SPLIT_COPY_TAB => {
+                if let Some(pane) = &self.split {
+                    if !pane.crashed {
+                        let target = self.active.and_then(|i| self.views[i].url.clone())
+                            .unwrap_or_else(|| Url::parse("about:blank").expect("static URL"));
+                        self.engine.navigate(pane.id, &target)?;
+                        self.toolbar.set_split_address(target.as_str());
+                    }
+                }
+            }
+            toolbar::DOM_OUTLINE => {
+                if self.temporary {
+                    self.toolbar.status("DOM diagnostics are disabled in temporary windows");
+                } else if !self.active.is_some_and(|i| self.views[i].crashed) {
+                    if !self.console_visible {
+                        self.console_visible = true;
+                        self.toolbar.set_console_visible(true);
+                        self.resize();
+                    }
+                    let request = self.next_outline;
+                    self.next_outline = request.checked_add(1)
+                        .ok_or(EngineError::BackendFailed("DOM outline request counter exhausted"))?;
+                    self.engine.request_dom_outline(id, request)?;
+                    self.pending_outline = Some((id, request));
+                    self.toolbar.status("DOM outline requested (untrusted page diagnostic)");
+                }
             }
             toolbar::SETTINGS => { self.toolbar.toggle_settings(); self.resize(); }
             toolbar::CLEAR_CACHE => {
@@ -1006,6 +1051,10 @@ impl Host {
                         continue;
                     };
                     let active = self.active == Some(index);
+                    if self.pending_outline.is_some_and(|(owner, _)| owner == id)
+                        && matches!(&event, ViewEvent::NavigationRequested(_) | ViewEvent::UrlChanged(_) | ViewEvent::LoadState(NavigationState::Started) | ViewEvent::Crashed | ViewEvent::CloseRequested) {
+                        self.pending_outline = None;
+                    }
                     // Servo may paint an internal crash page. Keep the last
                     // real URL and failed status, so Reload retries that URL
                     // rather than an internal crash-page navigation.
@@ -1047,6 +1096,18 @@ impl Host {
                                 tab.url = Some(url);
                                 self.strip_dirty = true;
                                 self.toolbar.set_view_label(index, &tab_label(tab.title.as_deref(), tab.url.as_ref()));
+                            }
+                        }
+                        ViewEvent::DomOutline { request, result } if active && self.console_visible
+                            && self.pending_outline == Some((id, request)) => {
+                            self.pending_outline = None;
+                            match result {
+                                Ok(outline) => {
+                                    self.views[index].console.push("[DOM outline: page-derived; tag names only]");
+                                    for line in outline.lines() { self.views[index].console.push(line); }
+                                    self.console_dirty = true;
+                                }
+                                Err(error) => self.toolbar.status(&error.to_string()),
                             }
                         }
                         ViewEvent::ResourceRequested(request) if self.network_recording => {
