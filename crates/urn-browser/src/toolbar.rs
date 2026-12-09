@@ -12,7 +12,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::Controls::EM_SETSEL;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CB_ADDSTRING, CB_DELETESTRING, CB_GETCURSEL, CB_INSERTSTRING, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, GetDlgCtrlID,
+    CB_ADDSTRING, CB_DELETESTRING, CB_RESETCONTENT, CB_GETCURSEL, CB_INSERTSTRING, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, GetDlgCtrlID,
     CreateWindowExW, ES_AUTOHSCROLL, GetWindowTextW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
     SetWindowPos, SetWindowTextW, WM_COMMAND, WM_KEYDOWN, WM_SYSKEYDOWN, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP,
     WS_VISIBLE,
@@ -37,6 +37,10 @@ pub const FOCUS_ADDRESS: u16 = 11;
 pub const NEXT_VIEW: u16 = 12;
 pub const PREVIOUS_VIEW: u16 = 13;
 pub const REOPEN_VIEW: u16 = 14;
+pub const TOGGLE_BOOKMARK: u16 = 15;
+pub const BOOKMARKS: u16 = 16;
+pub const HISTORY: u16 = 17;
+pub const CLEAR_HISTORY: u16 = 18;
 
 pub fn hwnd(window: &Window) -> io::Result<HWND> {
     match window.window_handle().map(|handle| handle.as_raw()) {
@@ -126,8 +130,8 @@ unsafe extern "system" fn on_message(
             let id = wparam as u16;
             let notification = (wparam >> 16) as u32;
             match id {
-                BACK..=CLOSE_VIEW | REOPEN_VIEW if notification == 0 => Some(id),
-                VIEWS if notification == CBN_SELCHANGE => Some(VIEWS),
+                BACK..=CLOSE_VIEW | REOPEN_VIEW | TOGGLE_BOOKMARK | CLEAR_HISTORY if notification == 0 => Some(id),
+                VIEWS | BOOKMARKS | HISTORY if notification == CBN_SELCHANGE => Some(id),
                 _ => None,
             }
         }
@@ -150,6 +154,10 @@ pub struct Toolbar {
     address: HWND,
     views: HWND,
     status: HWND,
+    bookmark: HWND,
+    bookmarks: HWND,
+    history: HWND,
+    clear_history: HWND,
 }
 
 impl Toolbar {
@@ -193,9 +201,14 @@ impl Toolbar {
             0,
         )?;
         let status = control(parent, STATUS, w!("STATIC"), w!("Ready"), 0, 0)?;
+        let bookmark = control(parent, TOGGLE_BOOKMARK, w!("BUTTON"), w!("Bookmark"), 0, 0)?;
+        let bookmarks = control(parent, BOOKMARKS, w!("COMBOBOX"), w!(""), CBS_DROPDOWNLIST as u32, 0)?;
+        let history = control(parent, HISTORY, w!("COMBOBOX"), w!(""), CBS_DROPDOWNLIST as u32, 0)?;
+        let clear_history = control(parent, CLEAR_HISTORY, w!("BUTTON"), w!("Clear history"), 0, 0)?;
         let parent_subclass = Subclass::install(parent, proxy.clone())?;
         let mut control_subclasses = Vec::new();
         for window in std::iter::once(address).chain(std::iter::once(views))
+            .chain([bookmark, bookmarks, history, clear_history])
             .chain(buttons.iter().map(|(window, _)| *window)) {
             control_subclasses.push(Subclass::install(window, proxy.clone())?);
         }
@@ -206,38 +219,68 @@ impl Toolbar {
             address,
             views,
             status,
+            bookmark,
+            bookmarks,
+            history,
+            clear_history,
         })
     }
 
     pub fn layout(&self, width: i32, scale: f64) -> i32 {
         let scaled = |v| (f64::from(v) * scale).round() as i32;
-        let mut x = scaled(5);
-        for (button, width) in &self.buttons {
-            move_window(*button, x, scaled(5), scaled(*width), scaled(27));
-            x += scaled(*width + 4);
+        let gap = scaled(4);
+        let edge = scaled(5);
+        let row_height = scaled(28);
+        // Keep tab commands on their own row. At the minimum supported
+        // width, neither the tab picker nor the address field overlaps buttons.
+        let mut right = width - edge;
+        for (button, logical_width) in self.buttons[5..].iter().rev() {
+            right -= scaled(*logical_width);
+            move_window(*button, right, edge, scaled(*logical_width), row_height);
+            right -= gap;
         }
-        move_window(
-            self.views,
-            x,
-            scaled(5),
-            (width - x - scaled(5)).max(scaled(60)),
-            scaled(220),
-        );
-        move_window(
-            self.address,
-            scaled(5),
-            scaled(37),
-            (width - scaled(10)).max(1),
-            scaled(27),
-        );
-        move_window(
-            self.status,
-            scaled(5),
-            scaled(68),
-            (width - scaled(10)).max(1),
-            scaled(19),
-        );
-        scaled(92)
+        move_window(self.views, edge, edge, (right - edge).max(1), scaled(220));
+        let mut x = edge;
+        for (button, logical_width) in &self.buttons[..5] {
+            move_window(*button, x, scaled(37), scaled(*logical_width), row_height);
+            x += scaled(*logical_width) + gap;
+        }
+        move_window(self.address, x, scaled(37), (width - x - edge).max(1), row_height);
+
+        let bookmark_width = scaled(105);
+        let clear_width = scaled(110);
+        let available = (width - 2 * edge - bookmark_width - clear_width - 3 * gap).max(2);
+        let first = available / 2;
+        let y = scaled(69);
+        move_window(self.bookmark, edge, y, bookmark_width, row_height);
+        let bx = edge + bookmark_width + gap;
+        move_window(self.bookmarks, bx, y, first, scaled(220));
+        let hx = bx + first + gap;
+        move_window(self.history, hx, y, available - first, scaled(220));
+        move_window(self.clear_history, width - edge - clear_width, y, clear_width, row_height);
+        move_window(self.status, edge, scaled(101), (width - 2 * edge).max(1), scaled(19));
+        scaled(125)
+    }
+
+    pub fn set_bookmarked(&self, bookmarked: bool) {
+        set_text(self.bookmark, if bookmarked { "Unbookmark" } else { "Bookmark" });
+    }
+
+    pub fn set_library_lists(&self, bookmarks: &[crate::library::Entry], history: &[crate::library::Entry]) {
+        fill_library_combo(self.bookmarks, "Bookmarks", bookmarks);
+        fill_library_combo(self.history, "Recent pages", history);
+    }
+
+    pub fn library_selection(&self, command: u16) -> Option<usize> {
+        let window = match command {
+            BOOKMARKS => self.bookmarks,
+            HISTORY => self.history,
+            _ => return None,
+        };
+        // The first item is a placeholder. Reset selection after use.
+        let selected = unsafe { SendMessageW(window, CB_GETCURSEL, 0, 0) };
+        unsafe { SendMessageW(window, CB_SETCURSEL, 0, 0) };
+        usize::try_from(selected).ok()?.checked_sub(1)
     }
 
     pub fn address(&self) -> String {
@@ -314,6 +357,20 @@ impl Toolbar {
         // SAFETY: The combo box is a live child on this thread.
         let index = unsafe { SendMessageW(self.views, CB_GETCURSEL, 0, 0) };
         usize::try_from(index).ok()
+    }
+}
+
+fn fill_library_combo(window: HWND, title: &str, entries: &[crate::library::Entry]) {
+    // The combo owns the copied text. All pointers are valid for synchronous messages.
+    unsafe {
+        SendMessageW(window, CB_RESETCONTENT, 0, 0);
+        let header = wide(&format!("{title} ({})", entries.len()));
+        SendMessageW(window, CB_ADDSTRING, 0, header.as_ptr() as LPARAM);
+        for entry in entries {
+            let label = wide(&entry.label());
+            SendMessageW(window, CB_ADDSTRING, 0, label.as_ptr() as LPARAM);
+        }
+        SendMessageW(window, CB_SETCURSEL, 0, 0);
     }
 }
 
