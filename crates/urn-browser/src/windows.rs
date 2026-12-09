@@ -189,6 +189,7 @@ struct Host {
     console_visible: bool,
     console_dirty: bool,
     network_recording: bool,
+    response_log: ConsoleLog,
     temporary: bool,
     split_percent: u32,
     next_outline: u64,
@@ -272,6 +273,7 @@ impl Host {
             console_visible: false,
             console_dirty: false,
             network_recording: false,
+            response_log: ConsoleLog::default(),
             temporary,
             split_percent: 50,
             next_outline: 1,
@@ -546,8 +548,12 @@ impl Host {
     fn refresh_console(&mut self) {
         if !self.console_visible || !self.console_dirty { return; }
         self.console_dirty = false;
-        let text = self.active.and_then(|i| self.views.get(i))
+        let mut text = self.active.and_then(|i| self.views.get(i))
             .map(|tab| tab.console.text()).unwrap_or_default();
+        if cfg!(feature = "response-metadata") && self.network_recording {
+            text.push_str("\r\n--- Process-wide HTTP response metadata (all tabs) ---\r\n");
+            text.push_str(&self.response_log.text());
+        }
         self.toolbar.set_console_text(&text);
     }
 
@@ -949,6 +955,12 @@ impl Host {
                 } else {
                     let enabled = !self.network_recording;
                     self.engine.observe_requests(enabled)?;
+                    #[cfg(feature = "response-metadata")]
+                    if let Err(error) = self.engine.observe_responses(enabled) {
+                        let _ = self.engine.observe_requests(!enabled);
+                        return Err(error);
+                    }
+                    self.response_log.clear();
                     self.network_recording = enabled;
                     self.toolbar.set_network_recording(enabled);
                     if enabled && !self.console_visible {
