@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use std::io;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ptr::null_mut;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM, POINT};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM, POINT, RECT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetFocus, GetKeyState, SetFocus, SetCapture, GetCapture, ReleaseCapture, VK_CONTROL, VK_SHIFT, VK_MENU,
     VK_RETURN, VK_TAB, VK_F5, VK_LEFT, VK_RIGHT,
@@ -16,7 +17,7 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWi
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CB_ADDSTRING, CB_DELETESTRING, CB_RESETCONTENT, CB_GETCURSEL, CB_INSERTSTRING, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, GetDlgCtrlID,
     CreateWindowExW, ES_AUTOHSCROLL, ES_MULTILINE, ES_READONLY, ES_AUTOVSCROLL, WS_VSCROLL, GetWindowTextW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
-    SetWindowPos, SetWindowTextW, ShowWindow, DestroyWindow, SW_HIDE, SW_SHOWNA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_CANCELMODE, WM_SETCURSOR, GetParent, GetCursorPos, LoadCursorW, SetCursor, IDC_SIZEWE, WM_COMMAND, WM_KEYDOWN, WM_SYSKEYDOWN, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP,
+    SetWindowPos, SetWindowTextW, ShowWindow, DestroyWindow, SW_HIDE, SW_SHOWNA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_SETCURSOR, GetParent, GetCursorPos, GetWindowRect, LoadCursorW, SetCursor, IDC_SIZEWE, WM_COMMAND, WM_KEYDOWN, WM_SYSKEYDOWN, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP,
     WS_VISIBLE,
 };
 use windows_sys::core::{PCWSTR, w};
@@ -72,6 +73,12 @@ pub fn hwnd(window: &Window) -> io::Result<HWND> {
     }
 }
 
+pub fn contains_screen_point(window: HWND, x: i32, y: i32) -> bool {
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    unsafe { GetWindowRect(window, &mut rect) != 0 }
+        && x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
+}
+
 pub fn move_window(window: HWND, x: i32, y: i32, width: i32, height: i32) {
     // SAFETY: Callers hold the live window or its parent on this thread.
     unsafe {
@@ -87,23 +94,28 @@ pub fn move_window(window: HWND, x: i32, y: i32, width: i32, height: i32) {
     };
 }
 
+struct SubclassState {
+    proxy: EventLoopProxy<HostEvent>,
+    drag_start: Cell<Option<(i32, i32)>>,
+}
+
 struct Subclass {
     window: HWND,
-    _proxy: Box<EventLoopProxy<HostEvent>>,
+    _state: Box<SubclassState>,
 }
 
 impl Subclass {
     fn install(window: HWND, proxy: EventLoopProxy<HostEvent>) -> io::Result<Self> {
-        let proxy = Box::new(proxy);
+        let state = Box::new(SubclassState { proxy, drag_start: Cell::new(None) });
         // SAFETY: The window is on this thread and the box stays live until Drop removes the subclass.
         let result =
-            unsafe { SetWindowSubclass(window, Some(on_message), 1, &*proxy as *const _ as usize) };
+            unsafe { SetWindowSubclass(window, Some(on_message), 1, &*state as *const _ as usize) };
         if result == 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(Self {
             window,
-            _proxy: proxy,
+            _state: state,
         })
     }
 }
@@ -123,6 +135,36 @@ unsafe extern "system" fn on_message(
     _: usize,
     reference: usize,
 ) -> LRESULT {
+    // SAFETY: SetWindowSubclass receives the stable Box owned by Subclass.
+    let state = unsafe { &*(reference as *const SubclassState) };
+    let command = unsafe { GetDlgCtrlID(window) };
+    // The ordinary native button still handles click, focus and capture.
+    // Observe a real press/release pair; only the host may decide whether
+    // this is a drop onto its other live pane.
+    if (i32::from(crate::workspace::FIRST_TAB_COMMAND)..=i32::from(crate::workspace::LAST_TAB_COMMAND)).contains(&command) {
+        match msg {
+            WM_LBUTTONDOWN => {
+                let mut point = POINT { x: 0, y: 0 };
+                state.drag_start.set(if unsafe { GetCursorPos(&mut point) } != 0 {
+                    Some((point.x, point.y))
+                } else { None });
+            }
+            WM_LBUTTONUP => {
+                let start = state.drag_start.take();
+                if let Some((x, y)) = start.filter(|_| unsafe { GetCapture() } == window) {
+                    let mut point = POINT { x: 0, y: 0 };
+                    if unsafe { GetCursorPos(&mut point) } != 0
+                        && (point.x.abs_diff(x) >= 8 || point.y.abs_diff(y) >= 8) {
+                        let _ = state.proxy.send_event(HostEvent::TabDrop {
+                            command: command as u16, x: point.x, y: point.y,
+                        });
+                    }
+                }
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE => state.drag_start.set(None),
+            _ => {}
+        }
+    }
     // A dedicated native gutter owns mouse capture. ScreenToClient avoids
     // using coordinates relative to a child that moves during the drag.
     if unsafe { GetDlgCtrlID(window) } == i32::from(DIVIDER) {
@@ -138,7 +180,7 @@ unsafe extern "system" fn on_message(
             WM_MOUSEMOVE | WM_LBUTTONUP if unsafe { GetCapture() } == window => {
                 let mut point = POINT { x: 0, y: 0 };
                 if unsafe { GetCursorPos(&mut point) != 0 && ScreenToClient(GetParent(window), &mut point) != 0 } {
-                    let proxy = unsafe { &*(reference as *const EventLoopProxy<HostEvent>) };
+                    let proxy = &state.proxy;
                     let _ = proxy.send_event(HostEvent::DividerDrag(point.x));
                 }
                 if msg == WM_LBUTTONUP { unsafe { ReleaseCapture(); } }
@@ -191,7 +233,7 @@ unsafe extern "system" fn on_message(
     };
     if let Some(action) = action {
         // SAFETY: The proxy is owned by the live subclass.
-        let proxy = unsafe { &*(reference as *const EventLoopProxy<HostEvent>) };
+        let proxy = &state.proxy;
         let _ = proxy.send_event(HostEvent::Command(action));
         return 0;
     }
