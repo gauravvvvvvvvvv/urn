@@ -5,17 +5,18 @@ use std::collections::BTreeMap;
 use std::ptr::null_mut;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM, POINT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_SHIFT, VK_MENU,
+    EnableWindow, GetFocus, GetKeyState, SetFocus, SetCapture, GetCapture, ReleaseCapture, VK_CONTROL, VK_SHIFT, VK_MENU,
     VK_RETURN, VK_TAB, VK_F5, VK_LEFT, VK_RIGHT,
 };
 use windows_sys::Win32::UI::Controls::EM_SETSEL;
+use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CB_ADDSTRING, CB_DELETESTRING, CB_RESETCONTENT, CB_GETCURSEL, CB_INSERTSTRING, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, GetDlgCtrlID,
     CreateWindowExW, ES_AUTOHSCROLL, ES_MULTILINE, ES_READONLY, ES_AUTOVSCROLL, WS_VSCROLL, GetWindowTextW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
-    SetWindowPos, SetWindowTextW, ShowWindow, DestroyWindow, SW_HIDE, SW_SHOWNA, WM_COMMAND, WM_KEYDOWN, WM_SYSKEYDOWN, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP,
+    SetWindowPos, SetWindowTextW, ShowWindow, DestroyWindow, SW_HIDE, SW_SHOWNA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_CANCELMODE, WM_SETCURSOR, GetParent, GetCursorPos, LoadCursorW, SetCursor, IDC_SIZEWE, WM_COMMAND, WM_KEYDOWN, WM_SYSKEYDOWN, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP,
     WS_VISIBLE,
 };
 use windows_sys::core::{PCWSTR, w};
@@ -61,6 +62,7 @@ pub const DOM_OUTLINE: u16 = 37;
 pub const SPLIT_NARROWER: u16 = 38;
 pub const SPLIT_WIDER: u16 = 39;
 pub const SPLIT_COPY_TAB: u16 = 40;
+const DIVIDER: u16 = 41;
 
 pub fn hwnd(window: &Window) -> io::Result<HWND> {
     match window.window_handle().map(|handle| handle.as_raw()) {
@@ -120,6 +122,34 @@ unsafe extern "system" fn on_message(
     _: usize,
     reference: usize,
 ) -> LRESULT {
+    // A dedicated native gutter owns mouse capture. ScreenToClient avoids
+    // using coordinates relative to a child that moves during the drag.
+    if unsafe { GetDlgCtrlID(window) } == i32::from(DIVIDER) {
+        match msg {
+            WM_SETCURSOR => {
+                unsafe { SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE)); }
+                return 1;
+            }
+            WM_LBUTTONDOWN => {
+                unsafe { SetCapture(window); }
+                return 0;
+            }
+            WM_MOUSEMOVE | WM_LBUTTONUP if unsafe { GetCapture() } == window => {
+                let mut point = POINT { x: 0, y: 0 };
+                if unsafe { GetCursorPos(&mut point) != 0 && ScreenToClient(GetParent(window), &mut point) != 0 } {
+                    let proxy = unsafe { &*(reference as *const EventLoopProxy<HostEvent>) };
+                    let _ = proxy.send_event(HostEvent::DividerDrag(point.x));
+                }
+                if msg == WM_LBUTTONUP { unsafe { ReleaseCapture(); } }
+                return 0;
+            }
+            WM_CANCELMODE => {
+                if unsafe { GetCapture() } == window { unsafe { ReleaseCapture(); } }
+                return 0;
+            }
+            _ => {}
+        }
+    }
     let action = match msg {
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let key = match wparam as u16 {
@@ -195,6 +225,7 @@ pub struct Toolbar {
     settings: HWND,
     settings_buttons: [HWND; 5],
     split_controls: [HWND; 3],
+    divider: HWND,
     parent: HWND,
     proxy: EventLoopProxy<HostEvent>,
     strip: BTreeMap<u16, (HWND, Subclass)>,
@@ -280,11 +311,13 @@ impl Toolbar {
             control(parent, SPLIT_COPY_TAB, w!("BUTTON"), w!("Tab to right"), 0, 0)?,
         ];
         for window in settings_buttons.into_iter().chain(split_controls) { unsafe { ShowWindow(window, SW_HIDE) }; }
+        let divider = control(parent, DIVIDER, w!("STATIC"), w!(""), 0, WS_EX_CLIENTEDGE)?;
+        unsafe { ShowWindow(divider, SW_HIDE); }
         let parent_subclass = Subclass::install(parent, proxy.clone())?;
         let mut control_subclasses = Vec::new();
         for window in std::iter::once(address).chain(std::iter::once(views))
             .chain([bookmark, bookmarks, history, clear_history, workspace, move_workspace, pin_tab, duplicate_tab, record_history, console_button, console_text, split_button, split_address, split_go, settings])
-            .chain(settings_buttons).chain(split_controls)
+            .chain(settings_buttons).chain(split_controls).chain([divider])
             .chain(buttons.iter().map(|(window, _)| *window)) {
             control_subclasses.push(Subclass::install(window, proxy.clone())?);
         }
@@ -302,7 +335,7 @@ impl Toolbar {
             workspace, move_workspace, pin_tab, duplicate_tab, record_history,
             console_button, console_text, console_visible: false,
             split_button, split_address, split_go, split_visible: false,
-            settings_visible: false, settings, settings_buttons, split_controls,
+            settings_visible: false, settings, settings_buttons, split_controls, divider,
             parent, proxy, strip: BTreeMap::new(),
         })
     }
@@ -392,7 +425,15 @@ impl Toolbar {
         set_text(self.settings_buttons[3], if enabled { "Requests: on" } else { "Requests: off" });
     }
 
+    pub fn place_divider(&self, x: i32, y: i32, width: i32, height: i32) {
+        move_window(self.divider, x, y, width.max(1), height.max(1));
+    }
+
     pub fn set_split_visible(&mut self, visible: bool) {
+        unsafe {
+            if !visible && GetCapture() == self.divider { ReleaseCapture(); }
+            ShowWindow(self.divider, if visible { SW_SHOWNA } else { SW_HIDE });
+        }
         self.split_visible = visible;
         for window in self.split_controls { unsafe { ShowWindow(window, if visible { SW_SHOWNA } else { SW_HIDE }) }; }
         set_text(self.split_button, if visible { "Close split" } else { "Split" });
