@@ -7,20 +7,28 @@ license.workspace = true
 [features]
 default = ["servo-multiprocess", "brave-content-blocking"]
 persistent-profile = ["urn-engine/persistent-profile"]
+local-debugger = ["urn-engine/local-debugger", "dep:serde_json"]
 response-metadata = ["urn-engine/response-metadata"]
 servo-multiprocess = ["urn-engine/servo-multiprocess"]
 brave-content-blocking = ["urn-engine/brave-content-blocking"]
 
 [target.'cfg(windows)'.dependencies]
+serde_json = { version = "1", optional = true }
 keyboard-types = "0.8.3"
 raw-window-handle = "0.6"
 urn-engine = { path = "../../../urn-engine/crates/urn-engine", features = ["servo-backend"] }
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
+    "Win32_System_LibraryLoader",
     "Win32_Graphics_Gdi",
     "Win32_UI_Controls",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[[example]]
+name = "local_debugger"
+path = "examples/local_debugger.rs"
+required-features = ["local-debugger"]
