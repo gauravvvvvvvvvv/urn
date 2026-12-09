@@ -7,6 +7,8 @@ mod download_sink;
 #[cfg(any(windows, test))]
 mod workspace;
 #[cfg(any(windows, test))]
+mod temporary_root;
+#[cfg(any(windows, test))]
 mod split_layout;
 #[cfg(any(windows, test))]
 mod console_log;
@@ -41,7 +43,32 @@ fn main() -> std::process::ExitCode {
         eprintln!("Temporary window accepts no URL or profile argument.");
         return std::process::ExitCode::FAILURE;
     }
-    match windows::run(temporary) {
+    let root = if temporary {
+        match temporary_root::TempRoot::create(&std::env::temp_dir()) {
+            Ok(root) => {
+                // SAFETY: On Windows the standard library documents environment
+                // mutation as safe even with threads. Set before Servo initialization
+                // and inherit these paths in any content subprocesses.
+                unsafe {
+                    std::env::set_var("TEMP", root.path());
+                    std::env::set_var("TMP", root.path());
+                }
+                Some(root)
+            }
+            Err(error) => {
+                eprintln!("URN temporary root creation failed: {error}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+    } else { None };
+    let result = windows::run(temporary);
+    if let Some(root) = root {
+        if let Err(error) = root.cleanup() {
+            eprintln!("URN temporary root cleanup failed: {error}");
+            return std::process::ExitCode::FAILURE;
+        }
+    }
+    match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("URN: {error}");
