@@ -15,7 +15,7 @@ fn invalid(message: &'static str) -> io::Error {
 /// hostile input so the UI can ask the user for a different name.
 pub fn validate_filename(name: &str) -> io::Result<()> {
     if name.is_empty() || name.encode_utf16().count() > 180
-        || name.ends_with([' ', '.']) || name == "." || name == ".."
+        || (name.ends_with(' ') || name.ends_with('.')) || name == "." || name == ".."
         || name.chars().any(|c| c.is_control()
             || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
                 | '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
@@ -24,7 +24,7 @@ pub fn validate_filename(name: &str) -> io::Result<()> {
     }
     let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
     if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || ["COM", "LPT"].iter().any(|prefix| stem.strip_prefix(prefix).is_some_and(|suffix|
+        || ["COM", "LPT"].iter().any(|prefix| stem.strip_prefix(*prefix).is_some_and(|suffix|
             matches!(suffix, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")))
     {
         return Err(invalid("Reserved Windows device filename"));
