@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
+// Tested independently until the engine exposes a download stream.
+#[cfg(test)]
+mod download_sink;
+
 #[cfg(windows)]
 mod browser_model;
 #[cfg(windows)]
