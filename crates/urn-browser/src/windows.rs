@@ -938,7 +938,7 @@ impl Host {
             }
             toolbar::TEMPORARY_WINDOW => {
                 let executable = std::env::current_exe().map_err(|_| EngineError::BackendFailed("locating URN executable"))?;
-                std::process::Command::new(executable).arg("--temporary-window")
+                std::process::Command::new(executable).arg("--temporary-supervisor")
                     .env_remove("URN_SESSION_FILE").env_remove("URN_LIBRARY_FILE").env_remove("URN_SITE_PROFILE_DIR")
                     .spawn().map_err(|_| EngineError::BackendFailed("starting temporary browser process"))?;
                 self.toolbar.status("Temporary browser process started; not an anonymity or sandbox guarantee");
