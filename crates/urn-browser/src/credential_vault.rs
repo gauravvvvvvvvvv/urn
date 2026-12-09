@@ -202,6 +202,138 @@ impl Vault {
     }
 }
 
+/// Host/engine-assigned target. Form and field IDs must be minted by a
+/// trusted document service, not accepted as selectors supplied by web content.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FillTarget {
+    pub document: DocumentIdentity,
+    pub page: Url,
+    pub action: Url,
+    pub form: u64,
+    pub username_field: u64,
+    pub password_field: u64,
+    pub top_level: bool,
+}
+
+impl FillTarget {
+    fn validate(&self) -> io::Result<Origin> {
+        if !self.top_level || self.document.view == 0 || self.document.generation == 0
+            || self.form == 0 || self.username_field == 0 || self.password_field == 0
+            || self.username_field == self.password_field {
+            return Err(invalid("Invalid trusted fill target"));
+        }
+        let origin = Origin::from_url(&self.page)?;
+        if origin != Origin::from_url(&self.action)? {
+            return Err(invalid("Cross-origin form action"));
+        }
+        Ok(origin)
+    }
+}
+
+/// This is a host-internal contract, not a renderer IPC message or web API.
+/// A real implementation MUST check the same committed document, form and
+/// field identity atomically inside the trusted typed autofill operation.
+/// The renderer must not be given a reusable vault access capability.
+pub trait TrustedFormPort {
+    fn is_confined(&self) -> bool;
+    fn current_target(&self) -> io::Result<FillTarget>;
+    fn deliver_checked(&mut self, target: &FillTarget, username: &str, password: &Secret) -> io::Result<()>;
+}
+
+/// Explicit host gesture and native confirmation, then revalidation before
+/// credential retrieval and again immediately before typed delivery.
+/// No password travels in a JS source string, URL, console or generic event.
+/// Once placed in a normal input element the page may read its own value;
+/// this interface does not promise secrecy from the authorized origin.
+pub fn fill_confirmed(
+    vault: &Vault,
+    port: &mut impl TrustedFormPort,
+    host_gesture: bool,
+    confirm: impl FnOnce(&str) -> bool,
+) -> io::Result<()> {
+    fill_with_reader(port, host_gesture, confirm, |grant, target, now|
+        vault.read_for_fill(grant, target.document, &target.page, &target.action, target.top_level, now))
+}
+
+fn fill_with_reader(
+    port: &mut impl TrustedFormPort,
+    host_gesture: bool,
+    confirm: impl FnOnce(&str) -> bool,
+    read: impl FnOnce(FillGrant, &FillTarget, Instant) -> io::Result<(String, Secret)>,
+) -> io::Result<()> {
+    if !host_gesture || !port.is_confined() { return Err(invalid("Credential fill requires trusted confined host gesture")); }
+    let target = port.current_target()?;
+    let origin = target.validate()?;
+    if !confirm(&origin.0) { return Err(invalid("Credential fill declined")); }
+    if !port.is_confined() || port.current_target()? != target {
+        return Err(invalid("Document or form changed during confirmation"));
+    }
+    let now = Instant::now();
+    let grant = FillGrant::issue(target.document, &target.page, &target.action, target.top_level, true, now)?;
+    let (username, password) = read(grant, &target, now)?;
+    if !port.is_confined() || port.current_target()? != target || now.elapsed() >= Duration::from_secs(15) {
+        return Err(invalid("Document or form changed before delivery"));
+    }
+    // The final target check inside deliver_checked is indispensable: the
+    // renderer may navigate between this check and actual field mutation.
+    port.deliver_checked(&target, &username, &password)
+}
+
+#[cfg(test)]
+mod fill_coordinator_tests {
+    use super::*;
+    use std::cell::Cell;
+    struct FakePort { target: FillTarget, reads: Cell<u32>, change_on: Option<u32>, confined: bool, deliveries: u32 }
+    impl TrustedFormPort for FakePort {
+        fn is_confined(&self) -> bool { self.confined }
+        fn current_target(&self) -> io::Result<FillTarget> {
+            let count = self.reads.get() + 1; self.reads.set(count);
+            let mut t = self.target.clone();
+            if self.change_on.is_some_and(|n| count >= n) { t.document.generation += 1; }
+            Ok(t)
+        }
+        fn deliver_checked(&mut self, target: &FillTarget, username: &str, password: &Secret) -> io::Result<()> {
+            if self.current_target()? != *target { return Err(invalid("changed at mutation")); }
+            assert_eq!(username, "synthetic");
+            assert!(password.expose() == b"synthetic-only");
+            self.deliveries += 1;
+            Ok(())
+        }
+    }
+    fn port() -> FakePort {
+        FakePort { target: FillTarget {
+            document: DocumentIdentity { view: 1, generation: 1 },
+            page: Url::parse("https://example.org/login").unwrap(),
+            action: Url::parse("https://example.org/submit").unwrap(),
+            form: 1, username_field: 2, password_field: 3, top_level: true,
+        }, reads: Cell::new(0), change_on: None, confined: true, deliveries: 0 }
+    }
+    fn reader(grant: FillGrant, t: &FillTarget, now: Instant) -> io::Result<(String, Secret)> {
+        grant.consume(t.document, &t.page, &t.action, t.top_level, now)?;
+        Ok(("synthetic".into(), Secret::new(b"synthetic-only".to_vec())?))
+    }
+    #[test]
+    fn no_read_before_confirmation_or_if_target_changed() {
+        let mut p = port();
+        assert!(fill_with_reader(&mut p, true, |_| false, |_,_,_| panic!("read before consent")).is_err());
+        let mut p = port(); p.confined = false;
+        assert!(fill_with_reader(&mut p, true, |_| panic!("prompt in unconfined mode"), |_,_,_| panic!("read")).is_err());
+        let mut p = port(); p.change_on = Some(2);
+        assert!(fill_with_reader(&mut p, true, |_| true, |_,_,_| panic!("read after navigation")).is_err());
+    }
+    #[test]
+    fn recheck_after_read_and_at_delivery() {
+        for count in [3,4] {
+            let mut p = port(); p.change_on = Some(count);
+            assert!(fill_with_reader(&mut p, true, |_| true, reader).is_err());
+            assert_eq!(p.deliveries, 0);
+        }
+        let mut p = port();
+        fill_with_reader(&mut p, true, |origin| origin == "https://example.org", reader).unwrap();
+        assert_eq!(p.deliveries, 1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
