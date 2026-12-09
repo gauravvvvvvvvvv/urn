@@ -36,6 +36,7 @@ pub enum HostEvent {
     Wake,
     Command(u16),
     DividerDrag(i32),
+    TabDrop { command: u16, x: i32, y: i32 },
 }
 
 pub fn run(temporary: bool) -> Result<(), Box<dyn Error>> {
@@ -100,6 +101,7 @@ impl ApplicationHandler<HostEvent> for App {
                 host.poll();
             },
             HostEvent::DividerDrag(x) => host.drag_divider(x),
+            HostEvent::TabDrop { command, x, y } => host.drop_active_tab(command, x, y),
             HostEvent::Command(toolbar::SPLIT_TOGGLE) => {
                 if let Err(error) = host.toggle_split(event_loop) {
                     host.toolbar.status(&error.to_string());
@@ -341,6 +343,26 @@ impl Host {
             (viewport, None)
         };
         Ok((primary, secondary))
+    }
+
+    fn swap_live_panes(&mut self) {
+        if !self.minimized && self.split.as_ref().is_some_and(|pane| !pane.crashed)
+            && self.active.is_some_and(|i| !self.views[i].crashed) {
+            self.panes_swapped = !self.panes_swapped;
+            self.resize();
+        }
+    }
+
+    fn drop_active_tab(&mut self, command: u16, x: i32, y: i32) {
+        // Inactive tabs are not silently loaded or substituted. This first
+        // drag interaction only moves the currently visible live tab onto
+        // the opposite pane, exchanging the two existing surface roles.
+        if !self.active.is_some_and(|i| self.views[i].chrome.command == command
+            && self.views[i].chrome.workspace == self.current_workspace) { return; }
+        if self.split.as_ref().and_then(|pane| toolbar::hwnd(&pane.window).ok())
+            .is_some_and(|hwnd| toolbar::contains_screen_point(hwnd, x, y)) {
+            self.swap_live_panes();
+        }
     }
 
     fn drag_divider(&mut self, x: i32) {
@@ -912,13 +934,7 @@ impl Host {
                     self.resize();
                 }
             }
-            toolbar::SPLIT_SWAP => {
-                if self.split.as_ref().is_some_and(|pane| !pane.crashed)
-                    && self.active.is_some_and(|i| !self.views[i].crashed) {
-                    self.panes_swapped = !self.panes_swapped;
-                    self.resize();
-                }
-            }
+            toolbar::SPLIT_SWAP => self.swap_live_panes(),
             toolbar::SPLIT_COPY_TAB => {
                 if let Some(pane) = &self.split {
                     if !pane.crashed {
