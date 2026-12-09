@@ -46,12 +46,26 @@ def verified_copy(source, snapshot, expected, limit=MAX_ARCHIVE):
     snapshot.seek(0)
 
 
+def trusted_root(root):
+    """Reject aliases before resolution. The tree must be host-controlled.
+
+    This is a preflight, not protection against a hostile local process
+    replacing ancestors concurrently. No elevated installation is supported.
+    """
+    if '..' in root.parts:
+        raise ValueError('parent traversal in installation root')
+    absolute = root.absolute()
+    for part in [*reversed(absolute.parents), absolute]:
+        info = part.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)
+                or getattr(info, 'st_file_attributes', 0) & 0x400):
+            raise ValueError('install root ancestry must be real directories')
+    return absolute.resolve(strict=True)
+
+
 def install(archive_path,root,expected):
     if not re.fullmatch('[a-f0-9]{64}',expected):raise ValueError('expected lowercase SHA-256')
-    if root.is_symlink() or getattr(root.lstat(), 'st_file_attributes', 0) & 0x400:
-        raise ValueError('install root must not be a reparse point')
-    root=root.resolve(strict=True)
-    if not root.is_dir():raise ValueError('install root must be an existing directory')
+    root=trusted_root(root)
     if not pack_preview.regular(archive_path):raise ValueError('archive must be a regular file')
     with archive_path.open('rb') as source, tempfile.TemporaryFile(mode='w+b', dir=root) as snapshot:
         verified_copy(source, snapshot, expected)
@@ -112,6 +126,18 @@ class Tests(unittest.TestCase):
             except (OSError, NotImplementedError):
                 return
             with self.assertRaises(ValueError):install(link,target,h)
+
+    def test_reject_aliased_root_ancestor_and_parent_traversal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);stage=pack_preview.Tests().fixture(root);archive=root/'preview.zip'
+            h=pack_preview.pack(stage,archive);target=root/'installed';target.mkdir()
+            child=target/'child';child.mkdir()
+            with self.assertRaises(ValueError):install(archive,child/'..',h)
+            alias=root/'alias'
+            try: alias.symlink_to(target,target_is_directory=True)
+            except (OSError, NotImplementedError): return
+            with self.assertRaises(ValueError):install(archive,alias/'child',h)
+            self.assertEqual(list(child.iterdir()),[])
 
     def test_reject_traversal_without_installing(self):
         with tempfile.TemporaryDirectory() as directory:
