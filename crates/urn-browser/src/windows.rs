@@ -192,6 +192,7 @@ struct Host {
     response_log: ConsoleLog,
     temporary: bool,
     split_percent: u32,
+    panes_swapped: bool,
     next_outline: u64,
     pending_outline: Option<(ViewId, u64)>,
 }
@@ -225,7 +226,7 @@ impl Host {
         };
         let page = Arc::new(event_loop.create_window(attributes)?);
         page.set_ime_allowed(true);
-        let (viewport, _) = Self::layout(&parent, &toolbar, &page, None, 50)?;
+        let (viewport, _) = Self::layout(&parent, &toolbar, &page, None, 50, false)?;
         page.set_visible(true);
         let wake_pending = Arc::new(AtomicBool::new(false));
         let pending = wake_pending.clone();
@@ -276,6 +277,7 @@ impl Host {
             response_log: ConsoleLog::default(),
             temporary,
             split_percent: 50,
+            panes_swapped: false,
             next_outline: 1,
             pending_outline: None,
         };
@@ -312,25 +314,32 @@ impl Host {
         page: &Window,
         split: Option<&Window>,
         split_percent: u32,
+        panes_swapped: bool,
     ) -> Result<(Viewport, Option<Viewport>), Box<dyn Error>> {
         let size = parent.inner_size();
         let scale = parent.scale_factor();
         let toolbar_height = toolbar.layout(size.width as i32, scale);
         let height = size.height.saturating_sub(toolbar_height as u32).max(1);
         let width = size.width.max(1);
-        let (left, right) = if split.is_some() {
-            crate::split_layout::pane_widths_ratio(width, (6.0 * scale).round() as u32, split_percent)
-                .ok_or(EngineError::InvalidViewport)?
-        } else { (width, 0) };
-        let primary = Viewport::new(left, height, scale as f32)?;
-        let secondary = if let Some(window) = split {
-            let viewport = Viewport::new(right, height, scale as f32)?;
-            toolbar.place_divider(left as i32, toolbar_height, (width-left-right) as i32, height as i32);
-            toolbar::move_window(toolbar::hwnd(window)?, (width - right) as i32,
-                toolbar_height, right as i32, height as i32);
-            Some(viewport)
-        } else { None };
-        toolbar::move_window(toolbar::hwnd(page)?, 0, toolbar_height, left as i32, height as i32);
+        let (primary, secondary) = if let Some(window) = split {
+            let gutter = (6.0 * scale).round() as u32;
+            let (main, auxiliary, divider) = crate::split_layout::placements(width, gutter, split_percent, panes_swapped)
+                .ok_or(EngineError::InvalidViewport)?;
+            let main_viewport = Viewport::new(main.width, height, scale as f32)?;
+            let secondary_viewport = Viewport::new(auxiliary.width, height, scale as f32)?;
+            let main_hwnd = toolbar::hwnd(page)?;
+            let auxiliary_hwnd = toolbar::hwnd(window)?;
+            // Preserve both HWNDs, painter IDs, and WebViews. Their input routing
+            // still follows WindowId, independent of physical left/right.
+            toolbar.place_divider(divider as i32, toolbar_height, gutter as i32, height as i32);
+            toolbar::move_window(main_hwnd, main.x as i32, toolbar_height, main.width as i32, height as i32);
+            toolbar::move_window(auxiliary_hwnd, auxiliary.x as i32, toolbar_height, auxiliary.width as i32, height as i32);
+            (main_viewport, Some(secondary_viewport))
+        } else {
+            let viewport = Viewport::new(width, height, scale as f32)?;
+            toolbar::move_window(toolbar::hwnd(page)?, 0, toolbar_height, width as i32, height as i32);
+            (viewport, None)
+        };
         Ok((primary, secondary))
     }
 
@@ -352,7 +361,7 @@ impl Host {
             return;
         }
         let resized = Self::layout(&self.parent, &self.toolbar, &self.page,
-            self.split.as_ref().map(|pane| pane.window.as_ref()), self.split_percent).and_then(|(viewport, secondary)| {
+            self.split.as_ref().map(|pane| pane.window.as_ref()), self.split_percent, self.panes_swapped).and_then(|(viewport, secondary)| {
             self.viewport = viewport;
             for tab in &self.views { self.engine.resize(tab.id, viewport)?; }
             if let (Some(pane), Some(size)) = (&self.split, secondary) {
@@ -371,6 +380,7 @@ impl Host {
         if let Some(pane) = &self.split {
             self.engine.destroy_view(pane.id)?;
             self.split = None;
+            self.panes_swapped = false;
             self.toolbar.set_split_visible(false);
             self.resize();
             self.focus_page()?;
@@ -388,7 +398,7 @@ impl Host {
         window.set_ime_allowed(true);
         self.toolbar.set_split_visible(true);
         let result = (|| -> Result<SplitPane, Box<dyn Error>> {
-            let (_, viewport) = Self::layout(&self.parent, &self.toolbar, &self.page, Some(&window), self.split_percent)?;
+            let (_, viewport) = Self::layout(&self.parent, &self.toolbar, &self.page, Some(&window), self.split_percent, false)?;
             let id = self.engine.create_native_auxiliary(Box::new(window.clone()),
                 viewport.ok_or(EngineError::InvalidViewport)?)?;
             if let Err(error) = self.engine.show_auxiliary(id, true)
@@ -899,6 +909,13 @@ impl Host {
                     self.split_percent = if action == toolbar::SPLIT_NARROWER {
                         self.split_percent.saturating_sub(5).max(25)
                     } else { (self.split_percent+5).min(75) };
+                    self.resize();
+                }
+            }
+            toolbar::SPLIT_SWAP => {
+                if self.split.as_ref().is_some_and(|pane| !pane.crashed)
+                    && self.active.is_some_and(|i| !self.views[i].crashed) {
+                    self.panes_swapped = !self.panes_swapped;
                     self.resize();
                 }
             }
