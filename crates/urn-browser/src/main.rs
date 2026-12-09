@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// Tested independently until the engine exposes a download stream.
-#[cfg(test)]
+// Experimental original-fetch consumer is not exposed in the normal UI.
+#[cfg(any(test, all(windows, feature = "original-fetch-consumer")))]
 mod download_sink;
-#[cfg(test)]
+#[cfg(any(test, all(windows, feature = "original-fetch-consumer")))]
 mod download_receiver;
+#[cfg(all(windows, feature = "original-fetch-consumer"))]
+mod original_fetch_consumer;
 
 #[cfg(any(windows, test))]
 mod workspace;
