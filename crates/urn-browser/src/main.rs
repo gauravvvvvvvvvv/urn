@@ -36,7 +36,12 @@ fn main() -> std::process::ExitCode {
         eprintln!("Invalid or unsupported Servo content-process bootstrap.");
         return std::process::ExitCode::FAILURE;
     }
-    match windows::run() {
+    let temporary = std::env::args().nth(1).as_deref() == Some("--temporary-window");
+    if temporary && std::env::args().len() != 2 {
+        eprintln!("Temporary window accepts no URL or profile argument.");
+        return std::process::ExitCode::FAILURE;
+    }
+    match windows::run(temporary) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("URN: {error}");
