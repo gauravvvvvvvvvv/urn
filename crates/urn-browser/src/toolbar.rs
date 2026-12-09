@@ -14,7 +14,7 @@ use windows_sys::Win32::UI::Controls::EM_SETSEL;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CB_ADDSTRING, CB_DELETESTRING, CB_RESETCONTENT, CB_GETCURSEL, CB_INSERTSTRING, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, GetDlgCtrlID,
-    CreateWindowExW, ES_AUTOHSCROLL, GetWindowTextW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
+    CreateWindowExW, ES_AUTOHSCROLL, ES_MULTILINE, ES_READONLY, ES_AUTOVSCROLL, WS_VSCROLL, GetWindowTextW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
     SetWindowPos, SetWindowTextW, ShowWindow, DestroyWindow, SW_HIDE, SW_SHOWNA, WM_COMMAND, WM_KEYDOWN, WM_SYSKEYDOWN, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP,
     WS_VISIBLE,
 };
@@ -47,6 +47,8 @@ pub const MOVE_WORKSPACE: u16 = 23;
 pub const PIN_TAB: u16 = 24;
 pub const DUPLICATE_TAB: u16 = 25;
 pub const RECORD_HISTORY: u16 = 26;
+pub const CONSOLE: u16 = 27;
+const CONSOLE_TEXT: u16 = 28;
 
 pub fn hwnd(window: &Window) -> io::Result<HWND> {
     match window.window_handle().map(|handle| handle.as_raw()) {
@@ -136,7 +138,7 @@ unsafe extern "system" fn on_message(
             let id = wparam as u16;
             let notification = (wparam >> 16) as u32;
             match id {
-                BACK..=CLOSE_VIEW | REOPEN_VIEW | TOGGLE_BOOKMARK | CLEAR_HISTORY | MOVE_WORKSPACE | PIN_TAB | DUPLICATE_TAB | RECORD_HISTORY if notification == 0 => Some(id),
+                BACK..=CLOSE_VIEW | REOPEN_VIEW | TOGGLE_BOOKMARK | CLEAR_HISTORY | MOVE_WORKSPACE | PIN_TAB | DUPLICATE_TAB | RECORD_HISTORY | CONSOLE if notification == 0 => Some(id),
                 VIEWS | BOOKMARKS | HISTORY | WORKSPACE if notification == CBN_SELCHANGE => Some(id),
                 crate::workspace::FIRST_TAB_COMMAND..=crate::workspace::LAST_TAB_COMMAND if notification == 0 => Some(id),
                 _ => None,
@@ -170,6 +172,9 @@ pub struct Toolbar {
     pin_tab: HWND,
     duplicate_tab: HWND,
     record_history: HWND,
+    console_button: HWND,
+    console_text: HWND,
+    console_visible: bool,
     parent: HWND,
     proxy: EventLoopProxy<HostEvent>,
     strip: BTreeMap<u16, (HWND, Subclass)>,
@@ -230,10 +235,14 @@ impl Toolbar {
         let pin_tab = control(parent, PIN_TAB, w!("BUTTON"), w!("Pin"), 0, 0)?;
         let duplicate_tab = control(parent, DUPLICATE_TAB, w!("BUTTON"), w!("Duplicate"), 0, 0)?;
         let record_history = control(parent, RECORD_HISTORY, w!("BUTTON"), w!("History: on"), 0, 0)?;
+        let console_button = control(parent, CONSOLE, w!("BUTTON"), w!("Console"), 0, 0)?;
+        let console_text = control(parent, CONSOLE_TEXT, w!("EDIT"), w!(""),
+            ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32 | WS_VSCROLL, WS_EX_CLIENTEDGE)?;
+        unsafe { ShowWindow(console_text, SW_HIDE) };
         let parent_subclass = Subclass::install(parent, proxy.clone())?;
         let mut control_subclasses = Vec::new();
         for window in std::iter::once(address).chain(std::iter::once(views))
-            .chain([bookmark, bookmarks, history, clear_history, workspace, move_workspace, pin_tab, duplicate_tab, record_history])
+            .chain([bookmark, bookmarks, history, clear_history, workspace, move_workspace, pin_tab, duplicate_tab, record_history, console_button, console_text])
             .chain(buttons.iter().map(|(window, _)| *window)) {
             control_subclasses.push(Subclass::install(window, proxy.clone())?);
         }
@@ -249,6 +258,7 @@ impl Toolbar {
             history,
             clear_history,
             workspace, move_workspace, pin_tab, duplicate_tab, record_history,
+            console_button, console_text, console_visible: false,
             parent, proxy, strip: BTreeMap::new(),
         })
     }
@@ -287,14 +297,25 @@ impl Toolbar {
         move_window(self.clear_history, width - edge - clear_width, y, clear_width, row_height);
         let mut x = edge;
         for (window, logical_width) in [(self.workspace, 125), (self.move_workspace, 95),
-            (self.pin_tab, 65), (self.duplicate_tab, 90), (self.record_history, 115)] {
+            (self.pin_tab, 60), (self.duplicate_tab, 86), (self.record_history, 105), (self.console_button, 80)] {
             let h = if window == self.workspace { scaled(220) } else { row_height };
             move_window(window, x, scaled(101), scaled(logical_width), h);
             x += scaled(logical_width) + gap;
         }
         move_window(self.status, edge, scaled(165), (width - 2 * edge).max(1), scaled(19));
-        scaled(189)
+        if self.console_visible {
+            move_window(self.console_text, edge, scaled(189), (width - 2 * edge).max(1), scaled(100));
+            scaled(294)
+        } else { scaled(189) }
     }
+
+    pub fn set_console_visible(&mut self, visible: bool) {
+        self.console_visible = visible;
+        set_text(self.console_button, if visible { "Hide logs" } else { "Console" });
+        unsafe { ShowWindow(self.console_text, if visible { SW_SHOWNA } else { SW_HIDE }) };
+    }
+
+    pub fn set_console_text(&self, text: &str) { set_text(self.console_text, text); }
 
     pub fn add_tab_button(&mut self, command: u16) -> io::Result<()> {
         if self.strip.contains_key(&command) { return Err(io::Error::other("Duplicate tab command")); }
