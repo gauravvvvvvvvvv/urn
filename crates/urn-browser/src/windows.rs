@@ -157,6 +157,7 @@ struct Host {
     session_dirty: bool,
     library: Library,
     library_dirty: bool,
+    last_bookmarked: Option<bool>,
     current_workspace: usize,
     next_tab_command: u16,
     record_history: bool,
@@ -231,6 +232,7 @@ impl Host {
             session_dirty: true,
             library,
             library_dirty: true,
+            last_bookmarked: None,
             current_workspace: 0,
             next_tab_command: workspace::FIRST_TAB_COMMAND,
             record_history: true,
@@ -431,9 +433,13 @@ impl Host {
         self.update_bookmark_state();
     }
 
-    fn update_bookmark_state(&self) {
-        self.toolbar.set_bookmarked(self.active.and_then(|index| self.views.get(index))
-            .and_then(|tab| tab.url.as_ref()).is_some_and(|url| self.library.contains(url)));
+    fn update_bookmark_state(&mut self) {
+        let marked = self.active.and_then(|index| self.views.get(index))
+            .and_then(|tab| tab.url.as_ref()).is_some_and(|url| self.library.contains(url));
+        if self.last_bookmarked != Some(marked) {
+            self.toolbar.set_bookmarked(marked);
+            self.last_bookmarked = Some(marked);
+        }
     }
 
     fn flush_library(&mut self) {
@@ -828,8 +834,7 @@ impl Host {
                                 let tab = &self.views[index];
                                 if !tab.restore_pending && !tab.awaiting_initial_url && !tab.crashed {
                                     if let Some(url) = &tab.url {
-                                        self.library.visit(url, tab.title.as_deref());
-                                        self.library_dirty = true;
+                                        self.library_dirty |= self.library.visit(url, tab.title.as_deref());
                                     }
                                 }
                             }
