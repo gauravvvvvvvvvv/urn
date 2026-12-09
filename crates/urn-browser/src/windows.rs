@@ -145,6 +145,7 @@ struct Host {
     wake_pending: Arc<AtomicBool>,
     consumed_shortcuts: HashSet<KeyCode>,
     session_store: Option<SessionStore>,
+    session_dirty: bool,
 }
 
 impl Host {
@@ -209,6 +210,7 @@ impl Host {
             wake_pending,
             consumed_shortcuts: HashSet::new(),
             session_store,
+            session_dirty: true,
         };
         let restored = host.session_store.as_ref().and_then(|store| store.initial().cloned());
         if let Some(snapshot) = restored {
@@ -219,8 +221,7 @@ impl Host {
             }
             host.switch_to(snapshot.active)?;
             if let Some(url) = start {
-                let id = host.create_tab(Some(url))?;
-                debug_assert_eq!(id, host.views.last().expect("new view").id);
+                host.create_tab(Some(url))?;
                 host.switch_to(host.views.len() - 1)?;
             }
         } else if let Some(url) = start {
@@ -272,7 +273,7 @@ impl Host {
     }
 
     fn active_id(&self) -> Option<ViewId> {
-        self.active.map(|index| self.views[index].id)
+        self.active.and_then(|index| self.views.get(index)).map(|tab| tab.id)
     }
 
     fn create_tab(&mut self, target: Option<Url>) -> Result<ViewId, EngineError> {
@@ -294,6 +295,7 @@ impl Host {
             restore_pending,
             awaiting_initial_url: restore_pending,
         });
+        self.session_dirty = true;
         self.toolbar.add_view();
         self.toolbar.set_view_label(self.views.len() - 1, &label);
         Ok(id)
@@ -307,7 +309,7 @@ impl Host {
     }
 
     fn persist_session(&mut self) {
-        if self.session_store.is_none() || self.views.is_empty() {
+        if self.session_store.is_none() || self.views.is_empty() || !self.session_dirty {
             return;
         }
         let Some(active) = self.active else { return };
@@ -319,6 +321,7 @@ impl Host {
                     .unwrap_or_else(|| blank.clone())
             ).collect(),
         };
+        self.session_dirty = false;
         if let Some(store) = self.session_store.as_mut()
             && let Err(error) = store.save(&snapshot)
         {
@@ -334,15 +337,28 @@ impl Host {
         let Some(index) = self.active else {
             return Ok(());
         };
+        // Keep an active view throughout the transition. If showing a
+        // replacement fails, retain the original tab instead of leaving the
+        // entire command dispatcher without an active target.
+        let next = if self.views.len() == 1 {
+            self.create_tab(None)?;
+            1
+        } else if index + 1 < self.views.len() {
+            index + 1
+        } else {
+            index - 1
+        };
+        self.switch_to(next)?;
         self.engine.destroy_view(self.views[index].id)?;
         let tab = self.views.remove(index);
         self.recently_closed.remember(tab.url);
         self.toolbar.remove_view(index);
-        self.active = None;
-        if self.views.is_empty() {
-            self.new_view()?;
-        } else {
-            self.switch_to(index.min(self.views.len() - 1))?;
+        let selected = if next > index { next - 1 } else { next };
+        self.active = Some(selected);
+        self.toolbar.select_view(selected);
+        self.session_dirty = true;
+        if self.views.len() == 1 && self.views[0].url.is_none() {
+            self.toolbar.focus_address();
         }
         Ok(())
     }
@@ -379,7 +395,7 @@ impl Host {
             awaiting_initial_url: target.as_str() != "about:blank",
         };
         self.composing = false;
-        self.consumed_shortcuts.clear();
+        self.session_dirty = true;
         self.toolbar.set_view_label(index, &tab_label(None, Some(target)));
         self.switch_to(index)?;
         Ok(())
@@ -387,11 +403,9 @@ impl Host {
 
     fn reopen_closed(&mut self) -> Result<(), EngineError> {
         if let Some(target) = self.recently_closed.latest().cloned() {
-            let id = self.new_view()?;
-            self.engine.navigate(id, &target)?;
+            self.create_tab(Some(target))?;
+            self.switch_to(self.views.len() - 1)?;
             self.recently_closed.forget_latest();
-            self.toolbar.set_address(target.as_str());
-            self.focus_page()?;
         }
         Ok(())
     }
@@ -413,6 +427,7 @@ impl Host {
             .set_address(tab.url.as_ref().map_or("about:blank", Url::as_str));
         self.toolbar.status(tab.status);
         self.toolbar.set_history(tab.back && !tab.crashed, tab.forward && !tab.crashed);
+        self.session_dirty |= self.active != Some(index);
         self.active = Some(index);
         self.update_title();
         self.focus_page()?;
@@ -517,7 +532,19 @@ impl Host {
             match event {
                 Event::BackendError(error) => self.toolbar.status(&error.to_string()),
                 Event::View { id, event } => {
-                    let active = self.active_id() == Some(id);
+                    let Some(index) = self.views.iter().position(|tab| tab.id == id) else {
+                        continue;
+                    };
+                    let active = self.active == Some(index);
+                    // Servo may paint an internal crash page. Keep the last
+                    // real URL and failed status, so Reload retries that URL
+                    // rather than an internal crash-page navigation.
+                    if self.views[index].crashed && matches!(&event,
+                        ViewEvent::UrlChanged(_) | ViewEvent::TitleChanged(_) |
+                        ViewEvent::HistoryChanged { .. } | ViewEvent::LoadState(_))
+                    {
+                        continue;
+                    }
                     match event {
                         ViewEvent::TitleChanged(title) => {
                             if let Some(index) = self.views.iter().position(|tab| tab.id == id) {
@@ -541,6 +568,7 @@ impl Host {
                                 if active && !self.toolbar.address_has_focus() {
                                     self.toolbar.set_address(url.as_str());
                                 }
+                                self.session_dirty |= tab.url.as_ref() != Some(&url);
                                 tab.url = Some(url);
                                 self.toolbar.set_view_label(index, &tab_label(tab.title.as_deref(), tab.url.as_ref()));
                             }
@@ -618,6 +646,9 @@ impl Host {
             }
             WindowEvent::Focused(focused) => {
                 if !focused { self.consumed_shortcuts.clear(); }
+                if self.active.is_some_and(|index| self.views[index].crashed) {
+                    return Ok(());
+                }
                 return self.engine.focus(id, focused);
             },
             WindowEvent::Occluded(occluded) => {
@@ -751,6 +782,9 @@ impl Host {
             }
             _ => return Ok(()),
         };
+        if self.active.is_some_and(|index| self.views[index].crashed) {
+            return Ok(());
+        }
         self.engine.input(id, input)
     }
 }
