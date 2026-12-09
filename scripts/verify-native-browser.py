@@ -25,7 +25,7 @@ def sha(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
-def native_smoke(exe, evidence, response_metadata=False):
+def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
     user = ctypes.WinDLL("user32", use_last_error=True)
     # Explicit ctypes signatures are necessary on x64, especially HWND and LPARAM.
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -43,6 +43,8 @@ def native_smoke(exe, evidence, response_metadata=False):
     user.GetDlgItem.restype = wintypes.HWND
     user.IsWindowVisible.argtypes = [wintypes.HWND]
     user.IsWindowVisible.restype = wintypes.BOOL
+    user.IsWindow.argtypes = [wintypes.HWND]
+    user.IsWindow.restype = wintypes.BOOL
     user.IsWindowEnabled.argtypes = [wintypes.HWND]
     user.IsWindowEnabled.restype = wintypes.BOOL
     user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -80,6 +82,9 @@ def native_smoke(exe, evidence, response_metadata=False):
     base = f"http://127.0.0.1:{server.server_port}"
     env = os.environ.copy()
     env["URN_EXPERIMENTAL_MULTIPROCESS"]="1"
+    env.pop("URN_STABLE_TAB_HOST", None)
+    if stable_tabs:
+        env["URN_STABLE_TAB_HOST"]="1"
     env.pop("URN_ADBLOCK_FILTERS",None)
     session_file = evidence/"session.txt"
     env["URN_SESSION_FILE"] = str(session_file)
@@ -130,6 +135,20 @@ def native_smoke(exe, evidence, response_metadata=False):
         box = wintypes.RECT()
         require(user.GetWindowRect(hwnd, ctypes.byref(box)), "Cannot read native geometry")
         return box.left, box.top, box.right, box.bottom
+    def primary_window():
+        # Before split creation, the actual page occupies the large content
+        # area; toolbar/strip controls are not full-height children.
+        a,b,c,d = rect(parent)
+        found=[]
+        @callback_type
+        def visit(hwnd, _):
+            if user.GetParent(hwnd) == parent and user.IsWindowVisible(hwnd):
+                x,y,x2,y2 = rect(hwnd)
+                if x2-x > (c-a)*0.75 and y2-y > (d-b)*0.40:
+                    found.append(hwnd)
+            return True
+        user.EnumChildWindows(parent,visit,0)
+        return found[0] if len(found)==1 else None
     def split_windows():
         gutter = rect(control(41))
         left, right = [], []
@@ -177,6 +196,7 @@ def native_smoke(exe, evidence, response_metadata=False):
             page("A")
             wait_for("first tab label",lambda: combo_label(0)=="URN Native A")
             passed("staged_native_startup_javascript_title")
+            first_hwnd = wait_for("first stable child", primary_window) if stable_tabs else None
             address(base+"/b")
             page("B")
             wait_for("back button enabled",lambda:user.IsWindowEnabled(control(1)))
@@ -207,17 +227,36 @@ def native_smoke(exe, evidence, response_metadata=False):
             address(base+"/a")
             page("A")
             wait_for("second label",lambda:combo_label(1)=="URN Native A")
+            second_hwnd = wait_for("second stable child", primary_window) if stable_tabs else None
+            if stable_tabs:
+                require(first_hwnd != second_hwnd, "Two tabs share a native child")
+                require(user.IsWindow(first_hwnd) and not user.IsWindowVisible(first_hwnd), "First tab child was destroyed or left visible")
+            with counter_lock:
+                switch_counts = dict(counts)
             select(0)
             page("B")
             wait_for("first tab URL",lambda:text_of(control(9))==base+"/b")
+            if stable_tabs:
+                wait_for("first original HWND", lambda: primary_window()==first_hwnd)
+                require(user.IsWindow(second_hwnd) and not user.IsWindowVisible(second_hwnd), "Second child lost while inactive")
             select(1)
             page("A")
             wait_for("second tab URL",lambda:text_of(control(9))==base+"/a")
             passed("native_tab_identity_switching_and_titles")
+            if stable_tabs:
+                wait_for("second original HWND", lambda: primary_window()==second_hwnd)
+                time.sleep(.5)
+                with counter_lock:
+                    require(counts==switch_counts, "Selecting stable tabs refetched documents")
+                passed("stable_normal_host_distinct_retained_hwnds_no_refetch")
             command(7)
             wait_for("closed tab",lambda:send(control(8),CB_GETCOUNT)==1)
             page("B")
             passed("native_close_tab_restores_previous")
+            if stable_tabs:
+                wait_for("closed stable child released", lambda: not user.IsWindow(second_hwnd))
+                wait_for("surviving stable child retained", lambda: primary_window()==first_hwnd)
+                passed("stable_normal_host_child_release")
             command(14)
             wait_for("reopened tab", lambda: send(control(8), CB_GETCOUNT) == 2
                 and send(control(8), CB_GETCURSEL) == 1)
@@ -443,6 +482,7 @@ def verify_stage(exe):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--exe", required=True, type=Path, help="Exact staged browser executable; no rebuild")
+    ap.add_argument("--stable-tabs", action="store_true", help="Exercise opt-in stable normal host and retained child identity")
     args = ap.parse_args()
     require(os.name == "nt" and ctypes.sizeof(ctypes.c_void_p) == 8, "Windows x64 Python required")
     exe = args.exe.resolve()
@@ -452,7 +492,7 @@ def main():
     try:
         manifest = verify_stage(exe)
         (evidence/"source-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-        native_smoke(exe, evidence, 'response-metadata' in manifest.get('features', []))
+        native_smoke(exe, evidence, 'response-metadata' in manifest.get('features', []), args.stable_tabs)
         print("Verification evidence:", evidence)
         print("Controlled fixture verification only; no sandbox or release claim.")
         return 0
