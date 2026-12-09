@@ -27,6 +27,50 @@ pub fn address_target(input: &str) -> Result<Url, EngineError> {
     Ok(url)
 }
 
+/// Explicit searches only: ordinary text and malformed URLs are never
+/// silently disclosed to a remote search provider.
+pub fn navigation_target(input: &str) -> Result<Url, EngineError> {
+    let text = input.trim();
+    let Some(query) = text.strip_prefix('?') else {
+        return address_target(text);
+    };
+    let query = query.trim();
+    if query.is_empty() || query.len() > 4096 || query.chars().any(char::is_control) {
+        return Err(EngineError::InvalidUrl);
+    }
+    let mut url = Url::parse("https://duckduckgo.com/").map_err(|_| EngineError::InvalidUrl)?;
+    url.query_pairs_mut().append_pair("q", query);
+    if !RequestPolicy::default().allows_url(&url) {
+        return Err(EngineError::NavigationDenied);
+    }
+    Ok(url)
+}
+
+const RECENT_LIMIT: usize = 32;
+
+/// In-memory, bounded undo history. No page content or form data is retained.
+#[derive(Default)]
+pub struct RecentlyClosed {
+    urls: std::collections::VecDeque<Url>,
+}
+impl RecentlyClosed {
+    pub fn remember(&mut self, url: Option<Url>) {
+        if let Some(url) = url.filter(|url| url.as_str() != "about:blank"
+            && RequestPolicy::default().allows_url(url)) {
+            if self.urls.len() >= RECENT_LIMIT {
+                self.urls.pop_front();
+            }
+            self.urls.push_back(url);
+        }
+    }
+    pub fn latest(&self) -> Option<&Url> {
+        self.urls.back()
+    }
+    pub fn forget_latest(&mut self) {
+        self.urls.pop_back();
+    }
+}
+
 pub fn tab_label(title: Option<&str>, url: Option<&Url>) -> String {
     let title = title.unwrap_or_default().trim();
     let value = if title.is_empty() {
@@ -43,6 +87,7 @@ pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<u16> {
     match (key, ctrl, shift, alt) {
         ("L", true, false, false) | ("D", false, false, true) => Some(FOCUS_ADDRESS),
         ("T", true, false, false) => Some(NEW_VIEW),
+        ("T", true, true, false) => Some(REOPEN_VIEW),
         ("W", true, false, false) => Some(CLOSE_VIEW),
         ("R", true, false, false) | ("F5", false, false, false) => Some(RELOAD),
         ("Tab", true, false, false) => Some(NEXT_VIEW),
@@ -75,6 +120,33 @@ mod tests {
         }
     }
     #[test]
+    fn explicit_search_encodes_query_and_never_falls_back_implicitly() {
+        let url = navigation_target("? Rust & Servo #测试").unwrap();
+        assert_eq!(url.host_str(), Some("duckduckgo.com"));
+        assert_eq!(url.query_pairs().next().unwrap().1, "Rust & Servo #测试");
+        assert!(navigation_target("Rust Servo").is_err());
+        assert!(navigation_target("?").is_err());
+        assert!(navigation_target("? a\nb").is_err());
+        assert!(navigation_target("file:///private").is_err());
+    }
+
+    #[test]
+    fn recently_closed_is_bounded_lifo_and_skips_blank_or_privileged_urls() {
+        let mut closed = RecentlyClosed::default();
+        closed.remember(Some(Url::parse("about:blank").unwrap()));
+        closed.remember(Some(Url::parse("file:///secret").unwrap()));
+        assert!(closed.latest().is_none());
+        for i in 0..40 {
+            closed.remember(Some(Url::parse(&format!("https://example.com/{i}")).unwrap()));
+        }
+        for i in (8..40).rev() {
+            assert_eq!(closed.latest().unwrap().path(), format!("/{i}"));
+            closed.forget_latest();
+        }
+        assert!(closed.latest().is_none());
+    }
+
+    #[test]
     fn tab_labels_are_bounded_and_plain_text() {
         let url = Url::parse("https://example.com/a").unwrap();
         assert_eq!(tab_label(None, Some(&url)), "example.com");
@@ -88,6 +160,7 @@ mod tests {
         assert_eq!(shortcut("L", true, false, false), Some(FOCUS_ADDRESS));
         assert_eq!(shortcut("D", false, false, true), Some(FOCUS_ADDRESS));
         assert_eq!(shortcut("Tab", true, true, false), Some(PREVIOUS_VIEW));
+        assert_eq!(shortcut("T", true, true, false), Some(REOPEN_VIEW));
         assert_eq!(shortcut("W", false, false, false), None);
         assert_eq!(shortcut("L", true, true, false), None);
     }
