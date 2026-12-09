@@ -121,6 +121,104 @@ mod tests {
     }
     impl Drop for Root { fn drop(&mut self) { let _=std::fs::remove_dir_all(&self.0); } }
 
+
+    #[cfg(feature = "owned-download")]
+    #[test]
+    fn owned_direct_attachment_native_engine_to_quarantined_sink() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        use urn_engine::{EngineConfig, Session, Url, Viewport, start_offscreen};
+
+        let root = Root::new();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cancelled_request = Arc::new(AtomicBool::new(false));
+        let seen = cancelled_request.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_stop = stop.clone();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !server_stop.load(Ordering::Acquire) && Instant::now() < deadline {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(connection) => connection,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5)); continue;
+                    },
+                    Err(e) => panic!("attachment fixture accept: {e}"),
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let path = line.split_whitespace().nth(1).unwrap_or("").to_owned();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+                    assert!(!line.to_ascii_lowercase().starts_with("cookie:"));
+                    assert!(!line.to_ascii_lowercase().starts_with("authorization:"));
+                }
+                drop(reader);
+                if path == "/complete" {
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Disposition: attachment\r\nCache-Control: public, max-age=3600\r\nContent-Length: 9\r\nConnection: close\r\n\r\nsynthetic").unwrap();
+                } else if path == "/cancel" {
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Disposition: attachment\r\nContent-Length: 4096\r\nConnection: close\r\n\r\npartial").unwrap();
+                    seen.store(true, Ordering::Release);
+                    let limit = Instant::now() + Duration::from_secs(10);
+                    while !server_stop.load(Ordering::Acquire) && Instant::now() < limit {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    break;
+                }
+            }
+        });
+        let mut session = start_offscreen(EngineConfig::default(), Viewport::new(320, 240, 1.0).unwrap()).unwrap();
+        let url = |path| Url::parse(&format!("http://127.0.0.1:{port}/{path}")).unwrap();
+        assert!(session.start_direct_attachment(&url("complete"), 1024, false).is_err());
+        let owned = session.start_direct_attachment(&url("complete"), 1024, true).unwrap();
+        let directory = root.0.clone();
+        let worker = std::thread::spawn(move || receive_owned(owned, 1, &directory, "complete.bin", 1024, Duration::from_secs(10)));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !worker.is_finished() && Instant::now() < deadline {
+            session.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(worker.is_finished(), "owned attachment did not complete");
+        let saved = worker.join().unwrap().unwrap();
+        assert_eq!(std::fs::read(&saved).unwrap(), b"synthetic");
+        let mut zone = saved.as_os_str().to_os_string();
+        zone.push(":Zone.Identifier");
+        assert_eq!(std::fs::read(PathBuf::from(zone)).unwrap(), b"[ZoneTransfer]\r\nZoneId=3\r\n");
+
+        let owned = session.start_direct_attachment(&url("cancel"), 8192, true).unwrap();
+        let cancel = owned.cancellation();
+        let directory = root.0.clone();
+        let worker = std::thread::spawn(move || receive_owned(owned, 2, &directory, "cancelled.bin", 8192, Duration::from_secs(10)));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !cancelled_request.load(Ordering::Acquire) && Instant::now() < deadline {
+            session.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(cancelled_request.load(Ordering::Acquire), "cancel endpoint was not reached");
+        assert!(cancel.cancel());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !worker.is_finished() && Instant::now() < deadline {
+            session.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        stop.store(true, Ordering::Release);
+        server.join().unwrap();
+        assert!(worker.is_finished(), "cancel did not release receiver promptly");
+        assert!(worker.join().unwrap().is_err());
+        assert!(!root.0.join("cancelled.bin").exists());
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 1);
+        session.shutdown();
+        println!("URN_OWNED_ATTACHMENT_NATIVE_SINK=PASS");
+    }
+
     #[test]
     fn validated_eof_publishes_original_bytes_with_zone_marker() {
         let root=Root::new(); let (tx,rx)=sync_channel(8);
