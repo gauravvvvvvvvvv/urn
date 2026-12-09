@@ -49,6 +49,10 @@ pub const DUPLICATE_TAB: u16 = 25;
 pub const RECORD_HISTORY: u16 = 26;
 pub const CONSOLE: u16 = 27;
 const CONSOLE_TEXT: u16 = 28;
+#[cfg(feature = "owned-download")]
+pub const SAVE_ATTACHMENT: u16 = 29;
+#[cfg(feature = "owned-download")]
+pub const CANCEL_ATTACHMENT: u16 = 30;
 
 pub fn hwnd(window: &Window) -> io::Result<HWND> {
     match window.window_handle().map(|handle| handle.as_raw()) {
@@ -122,6 +126,17 @@ unsafe extern "system" fn on_message(
                  GetKeyState(i32::from(VK_MENU)) < 0,
                  GetDlgCtrlID(window) == i32::from(ADDRESS))
             };
+            #[cfg(feature = "owned-download")]
+            if address && ctrl && shift && !alt && (wparam == usize::from(VK_RETURN) || wparam == 0x08) {
+                if (lparam & (1 << 30)) == 0 {
+                    // SAFETY: same live proxy as the ordinary command dispatch.
+                    let proxy = unsafe { &*(reference as *const EventLoopProxy<HostEvent>) };
+                    let _ = proxy.send_event(HostEvent::Command(
+                        if wparam == usize::from(VK_RETURN) { SAVE_ATTACHMENT } else { CANCEL_ATTACHMENT }
+                    ));
+                }
+                return 0;
+            }
             if address && wparam == usize::from(VK_RETURN) && !ctrl && !alt {
                 Some(GO)
             } else {
