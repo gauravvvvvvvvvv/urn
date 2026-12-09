@@ -311,7 +311,8 @@ impl Toolbar {
             control(parent, SPLIT_COPY_TAB, w!("BUTTON"), w!("Tab to right"), 0, 0)?,
         ];
         for window in settings_buttons.into_iter().chain(split_controls) { unsafe { ShowWindow(window, SW_HIDE) }; }
-        let divider = control(parent, DIVIDER, w!("STATIC"), w!(""), 0, WS_EX_CLIENTEDGE)?;
+        // SS_NOTIFY makes the static gutter participate in mouse hit testing.
+        let divider = control(parent, DIVIDER, w!("STATIC"), w!(""), 0x0100, WS_EX_CLIENTEDGE)?;
         unsafe { ShowWindow(divider, SW_HIDE); }
         let parent_subclass = Subclass::install(parent, proxy.clone())?;
         let mut control_subclasses = Vec::new();
