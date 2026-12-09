@@ -6,6 +6,8 @@ mod download_sink;
 
 #[cfg(any(windows, test))]
 mod workspace;
+#[cfg(any(windows, test))]
+mod console_log;
 #[cfg(windows)]
 mod browser_model;
 #[cfg(windows)]
