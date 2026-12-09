@@ -922,7 +922,9 @@ impl Host {
                 self.engine.document_sources_request(id)?;
                 self.document_sources = None;
                 self.console_visible = true;
+                self.toolbar.set_console_visible(true);
                 self.console_dirty = true;
+                self.resize();
                 self.toolbar.status("Inspecting committed document sources");
             }
             toolbar::FOCUS_ADDRESS => self.toolbar.focus_address(),
