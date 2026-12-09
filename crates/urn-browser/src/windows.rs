@@ -236,11 +236,11 @@ impl Host {
         let page = Arc::new(event_loop.create_window(attributes)?);
         page.set_ime_allowed(true);
         let (viewport, _) = Self::layout(&parent, &toolbar, &page, None, 50, false)?;
-        let stable_tabs = std::env::var("URN_STABLE_TAB_HOST").as_deref() == Ok("1");
+        let stable_tabs = !temporary && std::env::var("URN_STABLE_TAB_HOST").as_deref() == Ok("1");
         // Retain six tab slots, one secondary pane and one recovery slot.
         // Never silently truncate a restored session.
         if stable_tabs && session_store.as_ref().and_then(|store| store.initial())
-            .is_some_and(|snapshot| snapshot.tabs.len() + usize::from(start.is_some()) > STABLE_TAB_LIMIT) {
+            .is_some_and(|snapshot| snapshot.tabs.len() + if start.is_some() { 1 } else { 0 } > STABLE_TAB_LIMIT) {
             return Err("Stable painter mode supports at most six restored tabs including the startup URL".into());
         }
         page.set_visible(!stable_tabs);
@@ -607,7 +607,7 @@ impl Host {
         self.composing = false;
         self.consumed_shortcuts.clear();
         self.occluded = false;
-        self.page.set_visible(!self.minimized);
+        self.page.set_visible(true);
         Ok(())
     }
 
@@ -839,7 +839,7 @@ impl Host {
                 let _ = self.engine.show_auxiliary(old, true);
                 self.page.set_visible(false);
                 self.page = window;
-                self.page.set_visible(!self.minimized);
+                self.page.set_visible(true);
             } else {
                 let _ = self.engine.show(Some(old));
             }
