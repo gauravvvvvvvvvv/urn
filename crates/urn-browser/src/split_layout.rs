@@ -15,6 +15,24 @@ pub fn pane_widths_ratio(width: u32, gutter: u32, left_percent: u32) -> Option<(
     Some((left, usable - left))
 }
 
+/// Keep the painter/WebView binding fixed. Only physical child placement changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placement {
+    pub x: u32,
+    pub width: u32,
+}
+
+/// Returns primary and auxiliary placement, plus the physical divider position.
+/// The split percentage always describes the physical left side.
+pub fn placements(width: u32, gutter: u32, left_percent: u32, swapped: bool)
+    -> Option<(Placement, Placement, u32)>
+{
+    let (left, right) = pane_widths_ratio(width, gutter, left_percent)?;
+    let left_pane = Placement { x: 0, width: left };
+    let right_pane = Placement { x: width.checked_sub(right)?, width: right };
+    Some(if swapped { (right_pane, left_pane, left) } else { (left_pane, right_pane, left) })
+}
+
 /// Convert a parent-client physical x coordinate to the nearest allowed ratio.
 pub fn ratio_at(width: u32, gutter: u32, x: i32) -> Option<u32> {
     let usable = width.checked_sub(gutter)?;
@@ -27,6 +45,22 @@ pub fn ratio_at(width: u32, gutter: u32, x: i32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swap_moves_existing_roles_without_overlap_or_width_loss() {
+        for width in [8, 1006, 2012, u32::MAX] {
+            for percent in [25, 50, 75] {
+                let (primary, auxiliary, divider) = placements(width, 6, percent, false).unwrap();
+                let (new_primary, new_auxiliary, new_divider) = placements(width, 6, percent, true).unwrap();
+                assert_eq!((new_primary, new_auxiliary, new_divider), (auxiliary, primary, divider));
+                assert_eq!(primary.x, 0);
+                assert_eq!(primary.width, divider);
+                assert_eq!(auxiliary.x, divider + 6);
+                assert_eq!(auxiliary.x + auxiliary.width, width);
+            }
+        }
+        assert!(placements(6, 6, 50, true).is_none());
+    }
 
     #[test]
     fn drag_coordinate_is_bounded_and_dpi_independent() {
