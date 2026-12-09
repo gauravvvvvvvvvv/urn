@@ -38,6 +38,20 @@ fn main() -> std::process::ExitCode {
         eprintln!("Invalid or unsupported Servo content-process bootstrap.");
         return std::process::ExitCode::FAILURE;
     }
+    if std::env::args().nth(1).as_deref() == Some("--temporary-supervisor") {
+        if std::env::args().len() != 2 {
+            eprintln!("Temporary supervisor accepts no path or URL.");
+            return std::process::ExitCode::FAILURE;
+        }
+        return match temporary_root::supervise(std::env::current_exe()) {
+            Ok(status) if status.success() => std::process::ExitCode::SUCCESS,
+            Ok(_) => std::process::ExitCode::FAILURE,
+            Err(error) => {
+                eprintln!("Temporary supervisor: {error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     let temporary = std::env::args().nth(1).as_deref() == Some("--temporary-window");
     if temporary && std::env::args().len() != 2 {
         eprintln!("Temporary window accepts no URL or profile argument.");
