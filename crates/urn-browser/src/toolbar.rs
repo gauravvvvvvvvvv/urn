@@ -126,7 +126,7 @@ unsafe extern "system" fn on_message(
             let id = wparam as u16;
             let notification = (wparam >> 16) as u32;
             match id {
-                BACK..=CLOSE_VIEW if notification == 0 => Some(id),
+                BACK..=CLOSE_VIEW | REOPEN_VIEW if notification == 0 => Some(id),
                 VIEWS if notification == CBN_SELCHANGE => Some(VIEWS),
                 _ => None,
             }
@@ -146,7 +146,7 @@ unsafe extern "system" fn on_message(
 pub struct Toolbar {
     _parent_subclass: Subclass,
     _control_subclasses: Vec<Subclass>,
-    buttons: [(HWND, i32); 7],
+    buttons: [(HWND, i32); 8],
     address: HWND,
     views: HWND,
     status: HWND,
@@ -174,6 +174,7 @@ impl Toolbar {
                 control(parent, CLOSE_VIEW, w!("BUTTON"), w!("Close tab"), 0, 0)?,
                 95,
             ),
+            (control(parent, REOPEN_VIEW, w!("BUTTON"), w!("Reopen"), 0, 0)?, 75),
         ];
         let address = control(
             parent,
