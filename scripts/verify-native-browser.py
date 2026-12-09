@@ -25,7 +25,7 @@ def sha(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
-def native_smoke(exe, evidence):
+def native_smoke(exe, evidence, response_metadata=False):
     user = ctypes.WinDLL("user32", use_last_error=True)
     # Explicit ctypes signatures are necessary on x64, especially HWND and LPARAM.
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -317,9 +317,15 @@ def native_smoke(exe, evidence):
             command(3)
             wait_for("request metadata", lambda: "[request] GET "+base in text_of(control(28)))
             require(base+"/b" not in text_of(control(28)), "Request trace includes URL path")
+            if response_metadata:
+                wait_for("response completion", lambda: "[response] 200 "+base in text_of(control(28)))
+                require("Process-wide HTTP response metadata" in text_of(control(28)), "Response scope not labeled")
+                require(base+"/b" not in text_of(control(28)), "Response path leaked")
+                passed("native_response_metadata")
             command(36)
             wait_for("request recording disabled", lambda: text_of(control(36)) == "Requests: off")
             require("[request]" not in text_of(control(28)), "Request transcript retained")
+            require("[response]" not in text_of(control(28)), "Response transcript retained")
             command(27)
             command(32)
             wait_for("settings closed", lambda: not user.IsWindowVisible(control(33)))
@@ -390,7 +396,7 @@ def main():
     try:
         manifest = verify_stage(exe)
         (evidence/"source-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-        native_smoke(exe, evidence)
+        native_smoke(exe, evidence, 'response-metadata' in manifest.get('features', []))
         print("Verification evidence:", evidence)
         print("Controlled fixture verification only; no sandbox or release claim.")
         return 0
