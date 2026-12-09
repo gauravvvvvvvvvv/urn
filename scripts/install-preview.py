@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import shutil
 import stat
@@ -77,19 +78,37 @@ def install(archive_path,root,expected):
             if info.file_size>1024*1024:raise ValueError('manifest too large')
             manifest=json.loads(archive.read(info), object_pairs_hook=strict_object);hashes=manifest.get('sha256')
             if manifest.get('scope')!='local development only' or not isinstance(hashes,dict) or not pack_preview.REQUIRED<=set(hashes) or set(names)!=set(hashes)|{'manifest.json'}:raise ValueError('not an exact local-preview package')
-            destination=root/('URN-Preview-'+expected[:20]);destination.mkdir()
+            destination=root/('URN-Preview-'+expected[:20])
+            lock=root/('.urn-install-'+expected[:20]+'.lock')
+            # All cooperating installers serialize publication of this digest.
+            # A crash leaves a hidden staging directory and stale lock, never
+            # a partially extracted advertised preview. No hostile-local race
+            # protection is claimed; the install root must remain trusted.
+            with lock.open('x',encoding='ascii') as stream:
+                stream.write(str(os.getpid())+'\n')
+            staging=None
             try:
+                if os.path.lexists(destination):raise FileExistsError(destination)
+                staging=Path(tempfile.mkdtemp(prefix='.urn-staging-',dir=root))
                 for entry in infos:
-                    with archive.open(entry) as src,(destination/entry.filename).open('xb') as dst:
+                    with archive.open(entry) as src,(staging/entry.filename).open('xb') as dst:
                         shutil.copyfileobj(src,dst,1024*1024)
-                _,verified_hashes=pack_preview.verified(destination)
+                        dst.flush();os.fsync(dst.fileno())
+                _,verified_hashes=pack_preview.verified(staging)
                 for name,checksum in verified_hashes.items():
-                    with (destination/name).open('rb') as stream:
+                    with (staging/name).open('rb') as stream:
                         if hashlib.file_digest(stream,'sha256').hexdigest()!=checksum:raise ValueError('installed file mismatch: '+name)
+                if os.path.lexists(destination):raise FileExistsError(destination)
+                # Same-filesystem rename publishes the verified tree. Windows
+                # refuses an existing target; POSIX relies on the trusted root
+                # and cooperating digest lock (rename may replace empty dirs).
+                os.rename(staging,destination)
+                staging=None
                 return destination
-            except BaseException:
-                shutil.rmtree(destination)
-                raise
+            finally:
+                try:
+                    if staging is not None:shutil.rmtree(staging)
+                finally:lock.unlink()
 
 
 class Tests(unittest.TestCase):
@@ -138,6 +157,37 @@ class Tests(unittest.TestCase):
             except (OSError, NotImplementedError): return
             with self.assertRaises(ValueError):install(archive,alias/'child',h)
             self.assertEqual(list(child.iterdir()),[])
+
+    def test_publication_is_delayed_until_verified_and_failure_cleans_stage(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);stage=pack_preview.Tests().fixture(root);archive=root/'preview.zip'
+            h=pack_preview.pack(stage,archive);target=root/'installed';target.mkdir()
+            destination=target/('URN-Preview-'+h[:20])
+            original=pack_preview.verified
+            def inspect(staging):
+                self.assertFalse(destination.exists())
+                self.assertTrue(staging.name.startswith('.urn-staging-'))
+                self.assertTrue((staging/'urn-browser.exe').is_file())
+                raise ValueError('synthetic verification failure')
+            with patch.object(pack_preview,'verified',side_effect=inspect):
+                with self.assertRaises(ValueError):install(archive,target,h)
+            self.assertEqual(list(target.iterdir()),[])
+            with patch.object(pack_preview,'verified',wraps=original):
+                self.assertEqual(install(archive,target,h),destination)
+            self.assertEqual(list(target.iterdir()),[destination])
+
+    def test_existing_empty_destination_and_stale_lock_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);stage=pack_preview.Tests().fixture(root);archive=root/'preview.zip'
+            h=pack_preview.pack(stage,archive);target=root/'installed';target.mkdir()
+            destination=target/('URN-Preview-'+h[:20]);destination.mkdir()
+            with self.assertRaises(FileExistsError):install(archive,target,h)
+            self.assertEqual(list(target.iterdir()),[destination]);destination.rmdir()
+            lock=target/('.urn-install-'+h[:20]+'.lock');lock.write_text('stale',encoding='ascii')
+            with self.assertRaises(FileExistsError):install(archive,target,h)
+            self.assertEqual(lock.read_text(encoding='ascii'),'stale')
+            self.assertEqual(list(target.iterdir()),[lock])
 
     def test_reject_traversal_without_installing(self):
         with tempfile.TemporaryDirectory() as directory:
