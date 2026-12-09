@@ -45,6 +45,10 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
     user.IsWindowVisible.restype = wintypes.BOOL
     user.IsWindow.argtypes = [wintypes.HWND]
     user.IsWindow.restype = wintypes.BOOL
+    user.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    user.GetCursorPos.restype = wintypes.BOOL
+    user.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+    user.SetCursorPos.restype = wintypes.BOOL
     user.IsWindowEnabled.argtypes = [wintypes.HWND]
     user.IsWindowEnabled.restype = wintypes.BOOL
     user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -166,6 +170,28 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
             return True
         user.EnumChildWindows(parent,visit,0)
         return (left[0],right[0]) if len(left)==len(right)==1 else None
+    def drag_tab_to_pane(command_id, target):
+        # Requires an unlocked interactive desktop. Restore the physical
+        # cursor even on failure; drive the native subclass, not a test hook.
+        button = control(command_id)
+        original = wintypes.POINT()
+        require(user.GetCursorPos(ctypes.byref(original)), "Cannot read cursor")
+        x,y,x2,y2 = rect(button)
+        a,b,c,d = rect(target)
+        require(user.IsWindowVisible(button), "Tab is not visible")
+        down = False
+        try:
+            require(user.SetCursorPos((x+x2)//2,(y+y2)//2), "Cannot place cursor on tab")
+            send(button, 0x0201, 1, ((y2-y)//2 << 16) | ((x2-x)//2))
+            down = True
+            require(user.SetCursorPos((a+c)//2,(b+d)//2), "Cannot place cursor on pane")
+            send(button, 0x0202, 0, 0xffffffff)
+            down = False
+        finally:
+            if down:
+                try: send(button, 0x001f)  # WM_CANCELMODE
+                except RuntimeError: pass
+            user.SetCursorPos(original.x, original.y)
     def text_of(hwnd):
         buf=ctypes.create_unicode_buffer(16385)
         send(hwnd,WM_GETTEXT,len(buf),ctypes.addressof(buf))
@@ -249,6 +275,40 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
                 with counter_lock:
                     require(counts==switch_counts, "Selecting stable tabs refetched documents")
                 passed("stable_normal_host_distinct_retained_hwnds_no_refetch")
+                # Both tab documents have completed before the explicit drag.
+                select(0)
+                wait_for("loaded first tab", lambda: text_of(control(10))=="Loaded")
+                select(1)
+                wait_for("loaded second tab", lambda: text_of(control(10))=="Loaded")
+                command(29)
+                pair = wait_for("split windows before retained assignment", split_windows)
+                require(pair[0]==second_hwnd, "Primary surface changed on split open")
+                # Initial separate split navigates to A. Wait for that request
+                # before measuring the retained assignment, not after.
+                wait_for("secondary address", lambda: text_of(control(31))==base+"/a")
+                time.sleep(.5)
+                with counter_lock:
+                    drag_counts = dict(counts)
+                drag_tab_to_pane(1000, pair[1])
+                wait_for("original first tab HWND in secondary pane",
+                         lambda: split_windows()==(second_hwnd,first_hwnd))
+                require(text_of(control(31))==base+"/b", "Retained pane address wrong")
+                require(send(control(8),CB_GETCOUNT)==2, "Retained assignment changed membership")
+                wait_for("old anonymous pane destroyed", lambda: not user.IsWindow(pair[1]))
+                time.sleep(.5)
+                with counter_lock:
+                    require(counts==drag_counts, "Retained assignment refetched document")
+                # Selecting the borrowed tab collapses the secondary role but
+                # preserves its native window and the other background view.
+                select(0)
+                wait_for("borrowed split collapsed", lambda: not user.IsWindowVisible(control(31)))
+                wait_for("borrowed tab becomes original primary", lambda: primary_window()==first_hwnd)
+                require(user.IsWindow(second_hwnd), "Other tab destroyed by role release")
+                select(1)
+                wait_for("second tab restored after role release", lambda: primary_window()==second_hwnd)
+                with counter_lock:
+                    require(counts==drag_counts, "Role release refetched document")
+                passed("stable_normal_host_retained_split_assignment_no_refetch")
             command(7)
             wait_for("closed tab",lambda:send(control(8),CB_GETCOUNT)==1)
             page("B")
