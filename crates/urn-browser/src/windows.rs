@@ -27,6 +27,7 @@ use crate::browser_model::{navigation_target, shortcut, tab_label, RecentlyClose
 use crate::toolbar::{self, Toolbar};
 use crate::session_store::{MAX_TABS, SessionStore, Snapshot, persistable};
 use crate::library::Library;
+use crate::workspace::{self, TabMeta};
 
 pub enum HostEvent {
     Wake,
@@ -121,6 +122,7 @@ impl ApplicationHandler<HostEvent> for App {
 
 struct Tab {
     id: ViewId,
+    chrome: TabMeta,
     url: Option<Url>,
     title: Option<String>,
     cursor: Cursor,
@@ -153,6 +155,10 @@ struct Host {
     session_dirty: bool,
     library: Library,
     library_dirty: bool,
+    current_workspace: usize,
+    next_tab_command: u16,
+    record_history: bool,
+    strip_dirty: bool,
 }
 
 impl Host {
@@ -221,6 +227,10 @@ impl Host {
             session_dirty: true,
             library,
             library_dirty: true,
+            current_workspace: 0,
+            next_tab_command: workspace::FIRST_TAB_COMMAND,
+            record_history: true,
+            strip_dirty: true,
         };
         let restored = host.session_store.as_ref().and_then(|store| store.initial().cloned());
         if let Some(snapshot) = restored {
@@ -242,6 +252,7 @@ impl Host {
         }
         host.persist_session();
         host.refresh_library();
+        host.refresh_strip();
         Ok(host)
     }
 
@@ -278,7 +289,7 @@ impl Host {
             Ok(())
         });
         match resized {
-            Ok(()) => self.page.request_redraw(),
+            Ok(()) => { self.strip_dirty = true; self.refresh_strip(); self.page.request_redraw(); },
             Err(error) => self.toolbar.status(&error.to_string()),
         }
     }
@@ -291,11 +302,21 @@ impl Host {
         if self.views.len() >= MAX_TABS {
             return Err(EngineError::BackendFailed("preview tab limit reached"));
         }
+        let command = self.next_tab_command;
+        if command > workspace::LAST_TAB_COMMAND {
+            return Err(EngineError::BackendFailed("tab command ID budget exhausted; restart preview"));
+        }
         let id = self.engine.create_view(self.viewport)?;
+        if self.toolbar.add_tab_button(command).is_err() {
+            let _ = self.engine.destroy_view(id);
+            return Err(EngineError::BackendFailed("creating native tab button"));
+        }
+        self.next_tab_command += 1;
         let restore_pending = target.as_ref().is_some_and(|url| url.as_str() != "about:blank");
         let label = tab_label(None, target.as_ref());
         self.views.push(Tab {
             id,
+            chrome: TabMeta { command, workspace: self.current_workspace, pinned: false },
             title: None,
             url: target,
             cursor: Cursor::default(),
@@ -309,7 +330,45 @@ impl Host {
         self.session_dirty = true;
         self.toolbar.add_view();
         self.toolbar.set_view_label(self.views.len() - 1, &label);
+        self.strip_dirty = true;
         Ok(id)
+    }
+
+    fn refresh_strip(&mut self) {
+        if !self.strip_dirty { return; }
+        self.strip_dirty = false;
+        let selected = self.active.and_then(|i| self.views.get(i)).map(|t| t.chrome);
+        let meta: Vec<_> = self.views.iter().map(|t| t.chrome).collect();
+        let size = self.parent.inner_size();
+        let scale = self.parent.scale_factor();
+        let capacity = (((size.width as f64 / scale) - 10.0) / 115.0).floor().max(1.0) as usize;
+        let ids = workspace::visible_tabs(&meta, self.current_workspace, selected.map(|t| t.command), capacity);
+        let tabs: Vec<_> = ids.into_iter().filter_map(|id| {
+            let t = self.views.iter().find(|t| t.chrome.command == id)?;
+            let label = tab_label(t.title.as_deref(), t.url.as_ref());
+            let mark = if selected.is_some_and(|s| s.command == id) { "• " } else { "" };
+            let pin = if t.chrome.pinned { "◆ " } else { "" };
+            Some((id, format!("{mark}{pin}{label}")))
+        }).collect();
+        self.toolbar.strip_layout(size.width as i32, scale, &tabs);
+        self.toolbar.workspace_state(self.current_workspace, selected.is_some_and(|t| t.pinned), self.record_history);
+    }
+
+    fn switch_workspace(&mut self, workspace: usize) -> Result<(), EngineError> {
+        if workspace >= crate::workspace::WORKSPACES.len() { return Ok(()); }
+        if let Some(index) = self.views.iter().position(|t| t.chrome.workspace == workspace) {
+            self.switch_to(index)?;
+        } else {
+            let previous = self.current_workspace;
+            self.current_workspace = workspace;
+            if let Err(error) = self.new_view() {
+                self.current_workspace = previous;
+                self.strip_dirty = true;
+                self.refresh_strip();
+                return Err(error);
+            }
+        }
+        Ok(())
     }
 
     fn new_view(&mut self) -> Result<ViewId, EngineError> {
@@ -384,25 +443,34 @@ impl Host {
         let Some(index) = self.active else {
             return Ok(());
         };
+        if self.views[index].chrome.pinned {
+            self.toolbar.status("Unpin the tab before closing it");
+            return Ok(());
+        }
         // Keep an active view throughout the transition. If showing a
         // replacement fails, retain the original tab instead of leaving the
         // entire command dispatcher without an active target.
         let next = if self.views.len() == 1 {
             self.create_tab(None)?;
             1
-        } else if index + 1 < self.views.len() {
-            index + 1
+        } else if let Some(candidate) = (index+1..self.views.len()).chain(0..index)
+            .find(|i| self.views[*i].chrome.workspace == self.current_workspace) {
+            candidate
         } else {
-            index - 1
+            self.create_tab(None)?;
+            self.views.len() - 1
         };
         self.switch_to(next)?;
         self.engine.destroy_view(self.views[index].id)?;
         let tab = self.views.remove(index);
         self.recently_closed.remember(tab.url);
+        self.toolbar.remove_tab_button(tab.chrome.command);
         self.toolbar.remove_view(index);
         let selected = if next > index { next - 1 } else { next };
         self.active = Some(selected);
+        self.strip_dirty = true;
         self.toolbar.select_view(selected);
+        self.refresh_strip();
         self.session_dirty = true;
         if self.views.len() == 1 && self.views[0].url.is_none() {
             self.toolbar.focus_address();
@@ -415,6 +483,7 @@ impl Host {
     fn recover_active(&mut self, target: &Url) -> Result<(), EngineError> {
         let Some(index) = self.active else { return Ok(()) };
         let old = self.views[index].id;
+        let chrome = self.views[index].chrome;
         let fresh = self.engine.create_view(self.viewport)?;
         if let Err(error) = self.engine.navigate(fresh, target) {
             let _ = self.engine.destroy_view(fresh);
@@ -431,6 +500,7 @@ impl Host {
         }
         self.views[index] = Tab {
             id: fresh,
+            chrome,
             url: Some(target.clone()),
             title: None,
             cursor: Cursor::default(),
@@ -476,6 +546,9 @@ impl Host {
         self.toolbar.set_history(tab.back && !tab.crashed, tab.forward && !tab.crashed);
         self.session_dirty |= self.active != Some(index);
         self.active = Some(index);
+        self.current_workspace = self.views[index].chrome.workspace;
+        self.strip_dirty = true;
+        self.refresh_strip();
         self.update_title();
         self.update_bookmark_state();
         self.focus_page()?;
@@ -520,11 +593,13 @@ impl Host {
             toolbar::FOCUS_ADDRESS => self.toolbar.focus_address(),
             toolbar::NEXT_VIEW | toolbar::PREVIOUS_VIEW => {
                 if let Some(index) = self.active {
-                    let n = self.views.len();
-                    let next = if action == toolbar::NEXT_VIEW {
-                        (index + 1) % n
-                    } else { (index + n - 1) % n };
-                    self.switch_to(next)?;
+                    let meta: Vec<_> = self.views.iter().map(|t| t.chrome).collect();
+                    if let Some(next) = workspace::cycle(&meta, self.current_workspace,
+                        self.views[index].chrome.command, action == toolbar::PREVIOUS_VIEW) {
+                        if let Some(next_index) = self.views.iter().position(|t| t.chrome.command == next) {
+                            self.switch_to(next_index)?;
+                        }
+                    }
                 }
             }
             toolbar::BACK => self.engine.back(id)?,
@@ -551,6 +626,37 @@ impl Host {
                     .selected_view()
                     .filter(|index| *index < self.views.len())
                 {
+                    self.switch_to(index)?;
+                }
+            }
+            toolbar::WORKSPACE => {
+                if let Some(w) = self.toolbar.workspace_selection() { self.switch_workspace(w)?; }
+            }
+            toolbar::MOVE_WORKSPACE => {
+                if let Some(index) = self.active {
+                    self.views[index].chrome.workspace = (self.current_workspace + 1) % workspace::WORKSPACES.len();
+                    self.current_workspace = self.views[index].chrome.workspace;
+                    self.strip_dirty = true;
+                }
+            }
+            toolbar::PIN_TAB => {
+                if let Some(index) = self.active {
+                    self.views[index].chrome.pinned = !self.views[index].chrome.pinned;
+                    self.strip_dirty = true;
+                }
+            }
+            toolbar::DUPLICATE_TAB => {
+                let target = self.active.and_then(|i| self.views.get(i)).and_then(|t| t.url.clone());
+                self.create_tab(target)?;
+                self.switch_to(self.views.len() - 1)?;
+            }
+            toolbar::RECORD_HISTORY => {
+                self.record_history = !self.record_history;
+                self.strip_dirty = true;
+                self.toolbar.status(if self.record_history { "Recording recent pages" } else { "Recent-page recording paused" });
+            }
+            workspace::FIRST_TAB_COMMAND..=workspace::LAST_TAB_COMMAND => {
+                if let Some(index) = self.views.iter().position(|t| t.chrome.command == action && t.chrome.workspace == self.current_workspace) {
                     self.switch_to(index)?;
                 }
             }
@@ -591,6 +697,7 @@ impl Host {
         self.persist_session();
         self.refresh_library();
         self.flush_library();
+        self.refresh_strip();
         Ok(())
     }
 
@@ -617,6 +724,7 @@ impl Host {
                             if let Some(index) = self.views.iter().position(|tab| tab.id == id) {
                                 let tab = &mut self.views[index];
                                 tab.title = title;
+                                self.strip_dirty = true;
                                 self.toolbar.set_view_label(index, &tab_label(tab.title.as_deref(), tab.url.as_ref()));
                             }
                             if active {
