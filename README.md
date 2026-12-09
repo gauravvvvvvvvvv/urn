@@ -2,16 +2,16 @@
 
 A Rust-native, open-source browser for privacy and power users.
 
-Urn is in early development. It is not yet a functional web browser and is not suitable for daily browsing.
+Early development: this repository is an application scaffold, not yet a functioning browser.
+
+## Repositories
+
+- [urn](https://github.com/gauravvvvvvvvvv/urn): browser shell, UI, workspaces, profiles and distribution.
+- [urn-engine](https://github.com/gauravvvvvvvvvv/urn-engine): rendering and embedding boundary, engine development and privacy integration.
 
 ## Direction
 
-- Native Rust browser application and interface; no Electron, Chromium or OS webview shell.
-- Evaluate Servo as the rendering engine, with a pinned upstream revision after a working Windows embedding spike.
-- Native request filtering and site-specific privacy policies; workspace and identity isolation.
-- Windows first, with Linux and macOS planned.
-
-Rust-native refers to Urn-owned code. Servo currently uses SpiderMonkey (C++) for JavaScript; a strictly Rust-only dependency graph is a separate research goal.
+Native Rust application, without Electron or an OS webview shell. Evaluate Servo embedding on Windows and study Gecko for compatibility and migration opportunities. The engine backend has not yet been selected or integrated. Existing native dependencies such as SpiderMonkey are transitional; a fully Rust-only dependency graph remains a research goal.
 
 ## Development
 
@@ -20,8 +20,8 @@ cargo test --workspace
 cargo run -p urn-browser
 ```
 
-The initial executable is a development scaffold, not a renderer. See [architecture](docs/architecture.md) for milestones and security gates.
+The initial executable prints scaffold status only. Engine code is pinned to a specific Git revision.
 
 ## License
 
-MPL-2.0 (see LICENSE). Third-party dependencies retain their respective licenses.
+MPL-2.0. Third-party code retains its original licenses and notices.
