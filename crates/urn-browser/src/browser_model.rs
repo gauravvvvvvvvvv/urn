@@ -86,6 +86,7 @@ pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<u16> {
     use crate::toolbar::*;
     match (key, ctrl, shift, alt) {
         ("L", true, false, false) | ("D", false, false, true) => Some(FOCUS_ADDRESS),
+        ("D", true, false, false) => Some(TOGGLE_BOOKMARK),
         ("T", true, false, false) => Some(NEW_VIEW),
         ("T", true, true, false) => Some(REOPEN_VIEW),
         ("W", true, false, false) => Some(CLOSE_VIEW),
