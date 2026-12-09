@@ -111,6 +111,26 @@ def build(profile, allow_network, refresh_lock, log):
     return exe, angle
 
 
+def test_browser(profile, angle, allow_network, log):
+    env = os.environ.copy()
+    env.setdefault("CARGO_BUILD_JOBS", "1")
+    env.setdefault("CARGO_TARGET_DIR", str(ENGINE / "target"))
+    env["PATH"] = str(angle) + os.pathsep + env.get("PATH", "")
+    cmd = ["cargo", "test", "--locked", "-p", "urn-browser", "--profile", profile]
+    if not allow_network:
+        cmd.append("--offline")
+    print(" ".join(cmd), flush=True)
+    with log.open("w", encoding="utf-8") as out:
+        proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True,
+                                encoding="utf-8", errors="replace")
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            out.write(line)
+            print(line, end="", flush=True)
+        require(proc.wait() == 0, f"Browser unit tests failed; see {log}.")
+
+
 def stage(exe, angle, profile, revision, destination):
     destination.mkdir()
     sources = {
@@ -156,6 +176,7 @@ def main():
     parser.add_argument("--profile", choices=("dev", "dev-optimized", "release"), default="dev")
     parser.add_argument("--allow-network", action="store_true", help="Permit Cargo dependency downloads.")
     parser.add_argument("--refresh-lock", action="store_true", help="Allow Cargo to reconcile a stale browser lockfile.")
+    parser.add_argument("--test", action="store_true", help="Run locked browser unit tests using the built ANGLE runtime.")
     args = parser.parse_args()
     require(sys.platform == "win32" and sys.maxsize > 2**32, "Use x64 Python on Windows in the existing compiler shell.")
     revision = check_engine()
@@ -163,6 +184,8 @@ def main():
     preview = ROOT / "target/preview"
     preview.mkdir(parents=True, exist_ok=True)
     exe, angle = build(args.profile, args.allow_network, args.refresh_lock, preview / f"{stamp}.log")
+    if args.test:
+        test_browser(args.profile, angle, args.allow_network, preview / f"{stamp}-tests.log")
     stage(exe, angle, args.profile, revision, preview / stamp)
 
 
