@@ -63,6 +63,7 @@ pub const SPLIT_NARROWER: u16 = 38;
 pub const SPLIT_WIDER: u16 = 39;
 pub const SPLIT_COPY_TAB: u16 = 40;
 const DIVIDER: u16 = 41;
+pub const SPLIT_SWAP: u16 = 42;
 
 pub fn hwnd(window: &Window) -> io::Result<HWND> {
     match window.window_handle().map(|handle| handle.as_raw()) {
@@ -180,7 +181,7 @@ unsafe extern "system" fn on_message(
             let id = wparam as u16;
             let notification = (wparam >> 16) as u32;
             match id {
-                BACK..=CLOSE_VIEW | REOPEN_VIEW | TOGGLE_BOOKMARK | CLEAR_HISTORY | MOVE_WORKSPACE | PIN_TAB | DUPLICATE_TAB | RECORD_HISTORY | CONSOLE | SPLIT_TOGGLE | SPLIT_GO | SETTINGS | CLEAR_CACHE | CLEAR_SITE_DATA | TEMPORARY_WINDOW | NETWORK_LOG | DOM_OUTLINE | SPLIT_NARROWER | SPLIT_WIDER | SPLIT_COPY_TAB if notification == 0 => Some(id),
+                BACK..=CLOSE_VIEW | REOPEN_VIEW | TOGGLE_BOOKMARK | CLEAR_HISTORY | MOVE_WORKSPACE | PIN_TAB | DUPLICATE_TAB | RECORD_HISTORY | CONSOLE | SPLIT_TOGGLE | SPLIT_GO | SETTINGS | CLEAR_CACHE | CLEAR_SITE_DATA | TEMPORARY_WINDOW | NETWORK_LOG | DOM_OUTLINE | SPLIT_NARROWER | SPLIT_WIDER | SPLIT_COPY_TAB | SPLIT_SWAP if notification == 0 => Some(id),
                 VIEWS | BOOKMARKS | HISTORY | WORKSPACE if notification == CBN_SELCHANGE => Some(id),
                 crate::workspace::FIRST_TAB_COMMAND..=crate::workspace::LAST_TAB_COMMAND if notification == 0 => Some(id),
                 _ => None,
@@ -224,7 +225,7 @@ pub struct Toolbar {
     settings_visible: bool,
     settings: HWND,
     settings_buttons: [HWND; 5],
-    split_controls: [HWND; 3],
+    split_controls: [HWND; 4],
     divider: HWND,
     parent: HWND,
     proxy: EventLoopProxy<HostEvent>,
@@ -291,7 +292,7 @@ impl Toolbar {
             ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32 | WS_VSCROLL, WS_EX_CLIENTEDGE)?;
         let split_button = control(parent, SPLIT_TOGGLE, w!("BUTTON"), w!("Split"), 0, 0)?;
         let split_address = control(parent, SPLIT_ADDRESS, w!("EDIT"), w!("about:blank"), ES_AUTOHSCROLL as u32, WS_EX_CLIENTEDGE)?;
-        let split_go = control(parent, SPLIT_GO, w!("BUTTON"), w!("Right: Go"), 0, 0)?;
+        let split_go = control(parent, SPLIT_GO, w!("BUTTON"), w!("Split: Go"), 0, 0)?;
         unsafe {
             ShowWindow(console_text, SW_HIDE);
             ShowWindow(split_address, SW_HIDE);
@@ -308,7 +309,8 @@ impl Toolbar {
         let split_controls = [
             control(parent, SPLIT_NARROWER, w!("BUTTON"), w!("Left -"), 0, 0)?,
             control(parent, SPLIT_WIDER, w!("BUTTON"), w!("Left +"), 0, 0)?,
-            control(parent, SPLIT_COPY_TAB, w!("BUTTON"), w!("Tab to right"), 0, 0)?,
+            control(parent, SPLIT_COPY_TAB, w!("BUTTON"), w!("Copy to split"), 0, 0)?,
+            control(parent, SPLIT_SWAP, w!("BUTTON"), w!("Swap sides"), 0, 0)?,
         ];
         for window in settings_buttons.into_iter().chain(split_controls) { unsafe { ShowWindow(window, SW_HIDE) }; }
         // SS_NOTIFY makes the static gutter participate in mouse hit testing.
@@ -398,7 +400,7 @@ impl Toolbar {
         }
         if self.split_visible {
             let mut right = width - edge;
-            for (window, logical) in [(self.split_controls[2], 94), (self.split_controls[1], 66),
+            for (window, logical) in [(self.split_controls[3], 82), (self.split_controls[2], 100), (self.split_controls[1], 66),
                 (self.split_controls[0], 66), (self.split_go, 85)] {
                 right -= scaled(logical);
                 move_window(window, right, scaled(top), scaled(logical), row_height);
