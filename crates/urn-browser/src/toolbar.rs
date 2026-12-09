@@ -75,7 +75,7 @@ pub fn hwnd(window: &Window) -> io::Result<HWND> {
 
 pub fn contains_screen_point(window: HWND, x: i32, y: i32) -> bool {
     let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    unsafe { GetWindowRect(window, &mut rect) != 0 }
+    (unsafe { GetWindowRect(window, &mut rect) != 0 })
         && x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
 }
 
