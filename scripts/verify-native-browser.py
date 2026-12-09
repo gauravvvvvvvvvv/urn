@@ -77,6 +77,9 @@ def native_smoke(exe, evidence):
     env.pop("URN_ADBLOCK_FILTERS",None)
     session_file = evidence/"session.txt"
     env["URN_SESSION_FILE"] = str(session_file)
+    env.pop("URN_SITE_PROFILE_DIR", None)
+    library_file = evidence/"library.txt"
+    env["URN_LIBRARY_FILE"] = str(library_file)
     proc = None
     parent = None
     results = []
@@ -156,6 +159,21 @@ def native_smoke(exe, evidence):
             command(2)
             page("B")
             passed("native_address_back_forward")
+            wait_for("recent history has both pages", lambda: send(control(17), CB_GETCOUNT) == 3)
+            command(15)
+            wait_for("bookmark added", lambda: send(control(16), CB_GETCOUNT) == 2)
+            wait_for("bookmark state", lambda: text_of(control(15)) == "Unbookmark")
+            address(base+"/a")
+            page("A")
+            require(send(control(16), CB_SETCURSEL, 1) == 1, "Select saved bookmark")
+            command(16, 1)
+            page("B")
+            passed("native_bookmark_add_and_navigation")
+            command(15)
+            wait_for("bookmark removed", lambda: send(control(16), CB_GETCOUNT) == 1)
+            command(15)
+            wait_for("bookmark re-added", lambda: send(control(16), CB_GETCOUNT) == 2)
+            passed("native_bookmark_toggle")
             command(6)
             wait_for("second tab",lambda:send(control(8),CB_GETCOUNT)==2
                 and send(control(8),CB_GETCURSEL)==1)
@@ -199,6 +217,14 @@ def native_smoke(exe, evidence):
             require(lines == ["URN-SESSION-1", "0", base+"/b", base+"/a"],
                 "Session snapshot did not preserve tab order and selection")
             passed("native_session_snapshot")
+            require(library_file.is_file(), "Opt-in library was not written")
+            lines = library_file.read_text(encoding="utf-8").splitlines()
+            require(lines[0] == "URN-LIBRARY-1", "Unexpected library file version")
+            require(any(line.startswith("B\t"+base+"/b\t") for line in lines),
+                    "Saved bookmark absent")
+            require(all(any(line.startswith("H\t"+base+path+"\t") for line in lines)
+                        for path in ("/a", "/b")), "Recent history did not persist")
+            passed("native_library_snapshot")
             with counter_lock:
                 before_a = counts["/a"]
                 before_b = counts["/b"]
@@ -217,6 +243,12 @@ def native_smoke(exe, evidence):
             page("A")
             wait_for("lazy restored request", lambda: counts["/a"] > before_a)
             passed("native_session_restore_and_deferred_navigation")
+            wait_for("restored bookmark", lambda: send(control(16), CB_GETCOUNT) == 2)
+            wait_for("restored history", lambda: send(control(17), CB_GETCOUNT) == 3)
+            command(18)
+            wait_for("cleared history", lambda: send(control(17), CB_GETCOUNT) == 1)
+            require(send(control(16), CB_GETCOUNT) == 2, "Clear history affected bookmarks")
+            passed("native_library_restore_and_clear")
             require(user.PostMessageW(parent, WM_CLOSE, 0, 0), "Restored window close failed")
             require(proc.wait(timeout=30) == 0, "Restored host did not exit cleanly")
             passed("native_restored_shutdown")
