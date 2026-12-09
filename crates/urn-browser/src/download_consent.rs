@@ -146,10 +146,14 @@ pub(crate) enum DownloadOutcome { Saved, Cancelled, Failed }
 pub(crate) struct DownloadJob {
     cancel: servo_net::urn_original_stream::DownloadCancellation,
     worker: Option<std::thread::JoinHandle<()>>,
+    requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 #[cfg(feature = "owned-download")]
 impl DownloadJob {
-    pub(crate) fn cancel(&self) -> bool { self.cancel.cancel() }
+    pub(crate) fn cancel(&self) -> bool {
+        self.requested.store(true, std::sync::atomic::Ordering::Release);
+        self.cancel.cancel()
+    }
 }
 #[cfg(feature = "owned-download")]
 impl Drop for DownloadJob {
@@ -171,19 +175,20 @@ pub(crate) fn start_direct_job(
     let owned = engine.start_direct_attachment(selected.source(), LIMIT, true)
         .map_err(io::Error::other)?;
     let cancel = owned.cancellation();
-    let worker_cancel = cancel.clone();
+    let requested = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker_requested = requested.clone();
     let (directory, name) = selected.into_parts();
     let worker = std::thread::Builder::new().name("URNDirectDownload".into()).spawn(move || {
         let outcome = match crate::original_fetch_consumer::receive_owned(
             owned, 1, &directory, &name, LIMIT, std::time::Duration::from_secs(600),
         ) {
             Ok(_) => DownloadOutcome::Saved,
-            Err(_) if worker_cancel.is_cancelled() => DownloadOutcome::Cancelled,
+            Err(_) if worker_requested.load(std::sync::atomic::Ordering::Acquire) => DownloadOutcome::Cancelled,
             Err(_) => DownloadOutcome::Failed,
         };
         done(outcome);
     })?;
-    Ok(Some(DownloadJob { cancel, worker: Some(worker) }))
+    Ok(Some(DownloadJob { cancel, worker: Some(worker), requested }))
 }
 
 #[cfg(test)]
