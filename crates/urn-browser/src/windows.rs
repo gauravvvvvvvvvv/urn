@@ -155,6 +155,8 @@ struct Tab {
 
 struct SplitPane {
     id: ViewId,
+    // A retained tab owns its view; the pane only borrows its native surface.
+    retained_tab: bool,
     window: Arc<Window>,
     pointer: Point,
     modifiers: ModifiersState,
@@ -371,15 +373,83 @@ impl Host {
     }
 
     fn drop_active_tab(&mut self, command: u16, x: i32, y: i32) {
-        // Inactive tabs are not silently loaded or substituted. This first
-        // drag interaction only moves the currently visible live tab onto
-        // the opposite pane, exchanging the two existing surface roles.
-        if !self.active.is_some_and(|i| self.views[i].chrome.command == command
-            && self.views[i].chrome.workspace == self.current_workspace) { return; }
-        if self.split.as_ref().and_then(|pane| toolbar::hwnd(&pane.window).ok())
-            .is_some_and(|hwnd| toolbar::contains_screen_point(hwnd, x, y)) {
+        let Some(index) = self.views.iter().position(|tab| tab.chrome.command == command
+            && tab.chrome.workspace == self.current_workspace) else { return; };
+        if !self.split.as_ref().and_then(|pane| toolbar::hwnd(&pane.window).ok())
+            .is_some_and(|hwnd| toolbar::contains_screen_point(hwnd, x, y)) { return; }
+        if self.active == Some(index) {
             self.swap_live_panes();
+        } else if self.stable_tabs {
+            if let Err(error) = self.assign_retained_split(index) {
+                self.toolbar.status(&error.to_string());
+            }
         }
+    }
+
+    /// Replace the secondary role with an existing loaded tab, without a
+    /// new view, painter or navigation. Unvisited lazy restores are rejected.
+    fn assign_retained_split(&mut self, index: usize) -> Result<(), EngineError> {
+        let tab = self.views.get(index).ok_or(EngineError::BackendFailed("unknown tab"))?;
+        if self.minimized || !self.stable_tabs || self.active == Some(index)
+            || tab.chrome.workspace != self.current_workspace || tab.crashed
+            || tab.restore_pending || tab.awaiting_initial_url || tab.status != "Loaded" {
+            return Err(EngineError::BackendFailed("Select a loaded background tab in this workspace"));
+        }
+        let id = tab.id;
+        let window = tab.native_window.clone().ok_or(EngineError::BackendFailed("missing retained surface"))?;
+        let address = tab.url.as_ref().map_or("about:blank", Url::as_str).to_owned();
+        let cursor = tab.cursor;
+        let Some(old) = self.split.as_ref() else { return Err(EngineError::BackendFailed("open split first")); };
+        if old.id == id { return Ok(()); }
+        let (_, secondary) = Self::layout(&self.parent, &self.toolbar, &self.page, Some(&window),
+            self.split_percent, self.panes_swapped).map_err(|_| EngineError::BackendFailed("placing retained split"))?;
+        self.engine.resize(id, secondary.ok_or(EngineError::InvalidViewport)?)?;
+        self.engine.show_auxiliary(id, true)?;
+        // Release the previous pane only after the replacement is ready.
+        let released = if old.retained_tab {
+            if old.composing {
+                let _ = self.engine.input(old.id, Input::Composition(CompositionEvent {
+                    state: CompositionState::End, data: String::new(),
+                }));
+            }
+            self.engine.show_auxiliary(old.id, false)
+        } else { self.engine.destroy_view(old.id) };
+        if let Err(error) = released {
+            let _ = self.engine.show_auxiliary(id, false);
+            return Err(error);
+        }
+        old.window.set_visible(false);
+        window.set_visible(true);
+        set_cursor(&window, cursor);
+        self.split = Some(SplitPane {
+            id, retained_tab: true, window, pointer: Point { x: 0.0, y: 0.0 },
+            modifiers: ModifiersState::empty(), composing: false, crashed: false, occluded: false,
+        });
+        self.toolbar.set_split_address(&address);
+        self.pending_outline = None;
+        self.resize();
+        self.focus_page()?;
+        Ok(())
+    }
+
+    fn release_split(&mut self) -> Result<(), EngineError> {
+        let Some(pane) = self.split.as_ref() else { return Ok(()); };
+        if pane.retained_tab {
+            if pane.composing {
+                let _ = self.engine.input(pane.id, Input::Composition(CompositionEvent {
+                    state: CompositionState::End, data: String::new(),
+                }));
+            }
+            self.engine.show_auxiliary(pane.id, false)?;
+        } else {
+            self.engine.destroy_view(pane.id)?;
+        }
+        pane.window.set_visible(false);
+        self.split = None;
+        self.panes_swapped = false;
+        self.toolbar.set_split_visible(false);
+        self.resize();
+        Ok(())
     }
 
     fn drag_divider(&mut self, x: i32) {
@@ -402,7 +472,10 @@ impl Host {
         let resized = Self::layout(&self.parent, &self.toolbar, &self.page,
             self.split.as_ref().map(|pane| pane.window.as_ref()), self.split_percent, self.panes_swapped).and_then(|(viewport, secondary)| {
             self.viewport = viewport;
-            for tab in &self.views { self.engine.resize(tab.id, viewport)?; }
+            for tab in &self.views {
+                if self.split.as_ref().is_some_and(|pane| pane.retained_tab && pane.id == tab.id) { continue; }
+                self.engine.resize(tab.id, viewport)?;
+            }
             if let (Some(pane), Some(size)) = (&self.split, secondary) {
                 self.engine.resize(pane.id, size)?;
                 pane.window.request_redraw();
@@ -416,12 +489,8 @@ impl Host {
     }
 
     fn toggle_split(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn Error>> {
-        if let Some(pane) = &self.split {
-            self.engine.destroy_view(pane.id)?;
-            self.split = None;
-            self.panes_swapped = false;
-            self.toolbar.set_split_visible(false);
-            self.resize();
+        if self.split.is_some() {
+            self.release_split()?;
             self.focus_page()?;
             return Ok(());
         }
@@ -445,7 +514,7 @@ impl Host {
                 let _ = self.engine.destroy_view(id);
                 return Err(error.into());
             }
-            Ok(SplitPane { id, window, pointer: Point { x: 0.0, y: 0.0 },
+            Ok(SplitPane { id, retained_tab: false, window, pointer: Point { x: 0.0, y: 0.0 },
                 modifiers: ModifiersState::empty(), composing: false, crashed: false, occluded: false })
         })();
         match result {
@@ -879,6 +948,12 @@ impl Host {
 
     fn switch_to(&mut self, index: usize) -> Result<(), EngineError> {
         let id = self.views[index].id;
+        // No view may occupy both roles. Selecting the secondary tab or a
+        // different workspace collapses the borrowed pane without destroying it.
+        if self.split.as_ref().is_some_and(|pane| pane.retained_tab &&
+            (pane.id == id || self.views[index].chrome.workspace != self.current_workspace)) {
+            self.release_split()?;
+        }
         if self.views[index].restore_pending {
             let target = self.views[index].url.clone()
                 .ok_or(EngineError::BackendFailed("restoring tab URL"))?;
@@ -997,6 +1072,9 @@ impl Host {
                 if let Some(w) = self.toolbar.workspace_selection() { self.switch_workspace(event_loop, w)?; }
             }
             toolbar::MOVE_WORKSPACE => {
+                if self.split.as_ref().is_some_and(|pane| pane.retained_tab) {
+                    self.release_split()?;
+                }
                 if let Some(index) = self.active {
                     self.views[index].chrome.workspace = (self.current_workspace + 1) % workspace::WORKSPACES.len();
                     self.current_workspace = self.views[index].chrome.workspace;
@@ -1188,18 +1266,21 @@ impl Host {
                 Event::BackendError(error) => self.toolbar.status(&error.to_string()),
                 Event::View { id, event } => {
                     if let Some(pane) = &mut self.split && pane.id == id {
-                        match event {
+                        match &event {
                             ViewEvent::FrameReady if !pane.occluded && !self.minimized => pane.window.request_redraw(),
-                            ViewEvent::CursorChanged(cursor) => set_cursor(&pane.window, cursor),
-                            ViewEvent::UrlChanged(url) if !pane.crashed && RequestPolicy::default().allows_url(&url)
+                            ViewEvent::CursorChanged(cursor) => set_cursor(&pane.window, *cursor),
+                            ViewEvent::UrlChanged(url) if !pane.crashed && RequestPolicy::default().allows_url(url)
                                 && !self.toolbar.split_address_has_focus() => self.toolbar.set_split_address(url.as_str()),
                             ViewEvent::Crashed => {
                                 pane.crashed = true;
-                                self.toolbar.status("Right pane crashed; close and reopen it");
+                                self.toolbar.status("Secondary pane crashed; select tab and reload to retry");
                             }
                             _ => {}
                         }
-                        continue;
+                        if !pane.retained_tab { continue; }
+                        // Retained panes also update their original tab model,
+                        // history, title and session. Never consume those events.
+
                     }
                     let Some(index) = self.views.iter().position(|tab| tab.id == id) else {
                         continue;
@@ -1336,6 +1417,13 @@ impl Host {
                         },
                         ViewEvent::CloseRequested if active => {
                             if let Err(error) = self.close_active(event_loop) {
+                                self.toolbar.status(&error.to_string());
+                            }
+                        }
+                        ViewEvent::CloseRequested if self.split.as_ref().is_some_and(|p| p.retained_tab && p.id == id) => {
+                            // Treat a content close request as role release, not
+                            // implicit destruction of an ordinary pinned tab.
+                            if let Err(error) = self.release_split() {
                                 self.toolbar.status(&error.to_string());
                             }
                         }
