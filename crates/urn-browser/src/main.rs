@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod browser_model;
 #[cfg(windows)]
+mod session_store;
+#[cfg(windows)]
 mod toolbar;
 #[cfg(windows)]
 mod windows;
