@@ -10,7 +10,7 @@ use keyboard_types::{
 use raw_window_handle::HasWindowHandle;
 use urn_engine::{
     Cursor, EngineConfig, EngineError, Event, Input, KeyboardEvent, MouseButton, NavigationState,
-    Point, Session, Url, ViewEvent, ViewId, Viewport, start_windowed,
+    Point, RequestPolicy, Session, Url, ViewEvent, ViewId, Viewport, start_windowed,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use winit::application::ApplicationHandler;
@@ -157,7 +157,7 @@ impl Host {
     ) -> Result<Self, Box<dyn Error>> {
         let parent = event_loop.create_window(
             Window::default_attributes()
-                .with_title("URN")
+                .with_title("URN Preview")
                 .with_clip_children(true)
                 .with_inner_size(LogicalSize::new(1150.0, 750.0))
                 .with_min_inner_size(LogicalSize::new(640.0, 360.0)),
@@ -456,9 +456,9 @@ impl Host {
             .collect::<String>();
         self.parent.set_title(
             if title.is_empty() {
-                "URN".to_owned()
+                "URN Preview".to_owned()
             } else {
-                format!("{title} — URN")
+                format!("{title} — URN Preview")
             }
             .as_str(),
         );
@@ -557,6 +557,10 @@ impl Host {
                             }
                         }
                         ViewEvent::UrlChanged(url) => {
+                            // Internal error/crash documents are not a restorable address.
+                            if !RequestPolicy::default().allows_url(&url) {
+                                continue;
+                            }
                             if let Some(index) = self.views.iter().position(|tab| tab.id == id) {
                                 let tab = &mut self.views[index];
                                 // The new WebView emits its initial about:blank before
@@ -736,6 +740,9 @@ impl Host {
                 Input::Keyboard(keyboard(event, self.modifiers, self.composing))
             },
             WindowEvent::Ime(ime) => {
+                if self.active.is_some_and(|index| self.views[index].crashed) {
+                    return Ok(());
+                }
                 let (state, data) = match ime {
                     Ime::Enabled => return Ok(()),
                     Ime::Preedit(text, _) => {
