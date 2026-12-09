@@ -142,8 +142,15 @@ impl Vault {
         Ok(())
     }
 
-    /// This is called only by a trusted host after consuming a fresh grant.
-    pub fn read(&self, origin: &Origin) -> io::Result<(String, Secret)> {
+    /// The host supplies a trusted current document identity and consumes the
+    /// grant here, immediately before the OS credential read.
+    pub fn read_for_fill(&self, grant: FillGrant, document: DocumentIdentity,
+        page: &Url, form: &Url, top_level: bool, now: Instant) -> io::Result<(String, Secret)> {
+        let origin = grant.consume(document, page, form, top_level, now)?;
+        self.read(&origin)
+    }
+
+    fn read(&self, origin: &Origin) -> io::Result<(String, Secret)> {
         let target = self.target(origin);
         let mut raw: *mut CREDENTIALW = null_mut();
         // SAFETY: target is NUL-terminated; raw receives an OS-owned allocation.
@@ -230,7 +237,11 @@ mod tests {
         struct Cleanup<'a>(&'a Vault, &'a Origin);
         impl Drop for Cleanup<'_> { fn drop(&mut self) { let _ = self.0.remove(self.1); } }
         let cleanup = Cleanup(&vault, &origin);
-        let (user, recovered) = vault.read(&origin).unwrap();
+        let page = Url::parse("https://urn.invalid/").unwrap();
+        let doc = DocumentIdentity { view: 1, generation: 1 };
+        let now = Instant::now();
+        let grant = FillGrant::issue(doc, &page, &page, true, true, now).unwrap();
+        let (user, recovered) = vault.read_for_fill(grant, doc, &page, &page, true, now).unwrap();
         assert_eq!(user, "test");
         assert!(recovered.expose() == b"synthetic-only");
         drop(cleanup);
