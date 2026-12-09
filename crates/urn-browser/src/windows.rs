@@ -227,6 +227,7 @@ impl Host {
         let wake_pending = Arc::new(AtomicBool::new(false));
         let pending = wake_pending.clone();
         let config = EngineConfig {
+            persistent_profile: if temporary { None } else { std::env::var_os("URN_SITE_PROFILE_DIR").map(std::path::PathBuf::from) },
             experimental_multiprocess: std::env::var_os("URN_EXPERIMENTAL_MULTIPROCESS").is_some(),
             #[cfg(feature = "brave-content-blocking")]
             content_filter_list: read_content_filters()?,
