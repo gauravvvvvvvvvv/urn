@@ -10,6 +10,8 @@ servo-multiprocess = ["urn-engine/servo-multiprocess"]
 brave-content-blocking = ["urn-engine/brave-content-blocking"]
 # Experimental: requires the reviewed original-fetch-stream servo-net patch.
 original-fetch-consumer = ["dep:servo_net"]
+# Explicit host-owned attachment path; requires both reviewed upstream patches.
+owned-download = ["original-fetch-consumer", "urn-engine/owned-download"]
 
 [target.'cfg(windows)'.dependencies]
 servo_net = { package = "servo-net", version = "=0.8.0", optional = true }
