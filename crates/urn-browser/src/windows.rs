@@ -35,6 +35,7 @@ use crate::console_log::ConsoleLog;
 pub enum HostEvent {
     Wake,
     Command(u16),
+    DividerDrag(i32),
 }
 
 pub fn run(temporary: bool) -> Result<(), Box<dyn Error>> {
@@ -98,6 +99,7 @@ impl ApplicationHandler<HostEvent> for App {
                 host.wake_pending.store(false, Ordering::Release);
                 host.poll();
             },
+            HostEvent::DividerDrag(x) => host.drag_divider(x),
             HostEvent::Command(toolbar::SPLIT_TOGGLE) => {
                 if let Err(error) = host.toggle_split(event_loop) {
                     host.toolbar.status(&error.to_string());
@@ -321,12 +323,25 @@ impl Host {
         let primary = Viewport::new(left, height, scale as f32)?;
         let secondary = if let Some(window) = split {
             let viewport = Viewport::new(right, height, scale as f32)?;
+            toolbar.place_divider(left as i32, toolbar_height, (width-left-right) as i32, height as i32);
             toolbar::move_window(toolbar::hwnd(window)?, (width - right) as i32,
                 toolbar_height, right as i32, height as i32);
             Some(viewport)
         } else { None };
         toolbar::move_window(toolbar::hwnd(page)?, 0, toolbar_height, left as i32, height as i32);
         Ok((primary, secondary))
+    }
+
+    fn drag_divider(&mut self, x: i32) {
+        if self.split.is_none() || self.minimized { return; }
+        let width = self.parent.inner_size().width;
+        let gutter = (6.0 * self.parent.scale_factor()).round() as u32;
+        if let Some(ratio) = crate::split_layout::ratio_at(width, gutter, x) {
+            if self.split_percent != ratio {
+                self.split_percent = ratio;
+                self.resize();
+            }
+        }
     }
 
     fn resize(&mut self) {
