@@ -3,10 +3,11 @@
 //! shared-painter view. Test with trusted loopback pages only.
 #[cfg(windows)]
 mod host {
-    use std::{error::Error,sync::Arc};
-    use raw_window_handle::HasWindowHandle;
+    use std::{error::Error,sync::Arc,time::{Duration,Instant}};
+    use raw_window_handle::{HasWindowHandle,RawWindowHandle};
+    use windows_sys::Win32::{Foundation::{HWND,RECT},UI::WindowsAndMessaging::{MoveWindow,GetWindowRect}};
     use urn_engine::{EngineConfig,Event,Input,MouseButton,Point,Session,Url,ViewEvent,ViewId,Viewport,start_windowed};
-    use winit::{application::ApplicationHandler,dpi::{LogicalSize,PhysicalSize,PhysicalPosition},
+    use winit::{application::ApplicationHandler,dpi::LogicalSize,
         event::{ElementState,MouseButton as NativeButton,WindowEvent},
         event_loop::{ActiveEventLoop,ControlFlow,EventLoop},
         keyboard::{KeyCode,PhysicalKey,ModifiersState},platform::windows::WindowAttributesExtWindows,
@@ -32,6 +33,17 @@ mod host {
         fn visible(self,tab:usize)->bool{tab==self.left||tab==self.right}
     }
 
+    fn hwnd(window:&Window)->Result<HWND>{
+        match window.window_handle()?.as_raw(){
+            RawWindowHandle::Win32(handle)=>Ok(handle.hwnd.get() as HWND),
+            _=>Err("not a native Win32 window".into())
+        }
+    }
+    fn rectangle(window:&Window)->Result<RECT>{
+        let mut rect=RECT{left:0,top:0,right:0,bottom:0};
+        if unsafe{GetWindowRect(hwnd(window)?,&mut rect)}==0{return Err(std::io::Error::last_os_error().into());}
+        Ok(rect)
+    }
     struct Tab { id:ViewId,window:Arc<Window>,pointer:Point,title:String }
     struct Host {
         // Engine releases its views before native windows.
@@ -79,8 +91,9 @@ mod host {
             }
             for (index,x,width) in [(self.roles.left,0,left),(self.roles.right,left+gutter,right)]{
                 let tab=&self.tabs[index];
-                tab.window.set_outer_position(PhysicalPosition::new(x as i32,0));
-                let _=tab.window.request_inner_size(PhysicalSize::new(width,size.height));
+                if unsafe{MoveWindow(hwnd(&tab.window)?,x as i32,0,width as i32,size.height as i32,1)}==0{
+                    return Err(std::io::Error::last_os_error().into());
+                }
                 self.engine.resize(tab.id,Viewport::new(width,size.height,scale)?)?;
                 self.engine.show_auxiliary(tab.id,true)?;
                 tab.window.set_visible(true);
@@ -157,7 +170,57 @@ mod host {
             Ok(())
         }
     }
-    struct App{origin:Url,host:Option<Host>,failure:Option<Box<dyn Error>>}
+    // The real native gate rotates a background tab and existing visible
+    // tabs through both sides. It uses engine pointer input, not physical
+    // mouse gestures. The external fixture verifies one request per page.
+    struct Acceptance{
+        deadline:Instant,initial_ids:Option<Vec<(ViewId,usize)>>,
+        stage:usize,waiting:bool,counts:[u32;TABS],
+    }
+    impl Acceptance{
+        fn new()->Self{Self{deadline:Instant::now()+Duration::from_secs(90),initial_ids:None,
+            stage:0,waiting:false,counts:[0;TABS]}}
+        fn tick(&mut self,host:&mut Host)->Result<bool>{
+            if Instant::now()>self.deadline{return Err("native stable tab acceptance timed out".into());}
+            let moves=[(2,false),(0,true),(1,false),(2,true),(0,false),(1,true)];
+            if self.initial_ids.is_none(){
+                if !host.tabs.iter().enumerate().all(|(i,t)|t.title==format!("tab-{}-count-0",i+1)){return Ok(false);}
+                self.initial_ids=Some(host.tabs.iter().map(|t|Ok((t.id,hwnd(&t.window)? as usize)))
+                    .collect::<Result<Vec<_>>>()?);
+            }
+            let identities=host.tabs.iter().map(|t|Ok((t.id,hwnd(&t.window)? as usize))).collect::<Result<Vec<_>>>()?;
+            if self.initial_ids.as_ref()!=Some(&identities){return Err("native or engine tab identity changed".into());}
+            if self.stage==moves.len(){
+                if self.counts!=[2,2,2]{return Err("unexpected click counts".into());}
+                println!("URN_NATIVE_STABLE_TAB_ROTATION=PASS");return Ok(true);
+            }
+            let (index,right)=moves[self.stage];
+            if !self.waiting{
+                host.roles=host.roles.assign(index,right).ok_or("invalid role")?;
+                host.layout()?;
+                let left=rectangle(&host.tabs[host.roles.left].window)?;
+                let right_rect=rectangle(&host.tabs[host.roles.right].window)?;
+                if left.right>right_rect.left||left.top!=right_rect.top||left.bottom!=right_rect.bottom
+                    ||left.right<=left.left||right_rect.right<=right_rect.left{
+                    return Err("native pane rectangles do not form a nonoverlapping pair".into());
+                }
+                let id=host.tabs[index].id;
+                let point=Point{x:30.,y:30.};
+                host.engine.focus(id,true)?;
+                host.engine.present(id)?;
+                host.engine.input(id,Input::PointerMoved(point))?;
+                for pressed in [true,false]{
+                    host.engine.input(id,Input::PointerButton{point,button:MouseButton::Left,pressed})?;
+                }
+                self.counts[index]+=1;
+                self.waiting=true;
+            }else if host.tabs[index].title==format!("tab-{}-count-{}",index+1,self.counts[index]){
+                self.stage+=1;self.waiting=false;
+            }
+            Ok(false)
+        }
+    }
+    struct App{origin:Url,host:Option<Host>,failure:Option<Box<dyn Error>>,acceptance:Option<Acceptance>}
     impl App{
         fn fail(&mut self,event_loop:&ActiveEventLoop,error:Box<dyn Error>){self.failure=Some(error);event_loop.exit();}
     }
@@ -172,18 +235,26 @@ mod host {
             }
         }
         fn about_to_wait(&mut self,event_loop:&ActiveEventLoop){
-            if let Some(host)=self.host.as_mut(){if let Err(error)=host.poll(){self.fail(event_loop,error);}}
-            event_loop.set_control_flow(ControlFlow::wait_duration(std::time::Duration::from_millis(16)));
+            let result=(||->Result<bool>{
+                if let Some(host)=self.host.as_mut(){
+                    host.poll()?;
+                    if let Some(test)=self.acceptance.as_mut(){return test.tick(host);}
+                }
+                Ok(false)
+            })();
+            match result{Ok(true)=>event_loop.exit(),Ok(false)=>{},Err(error)=>self.fail(event_loop,error)}
+            event_loop.set_control_flow(ControlFlow::wait_duration(Duration::from_millis(16)));
         }
     }
     pub fn run()->Result<()>{
         let args:Vec<_>=std::env::args().skip(1).collect();
-        if args.len()!=2||args[0]!="--fixture"{return Err("Usage: independent_tabs --fixture http://127.0.0.1:PORT/".into());}
+        let test=args.len()==3&&args[2]=="--self-test";
+        if !(args.len()==2||test)||args[0]!="--fixture"{return Err("Usage: independent_tabs --fixture http://127.0.0.1:PORT/ [--self-test]".into());}
         let origin=Url::parse(&args[1])?;
         if origin.scheme()!="http"||origin.host_str()!=Some("127.0.0.1")||origin.port().is_none()
             ||origin.path()!="/"||origin.query().is_some()||origin.fragment().is_some()
             ||!origin.username().is_empty()||origin.password().is_some(){return Err("Only a trusted loopback fixture origin is supported".into());}
-        let mut app=App{origin,host:None,failure:None};
+        let mut app=App{origin,host:None,failure:None,acceptance:test.then(Acceptance::new)};
         let event_loop=EventLoop::new()?;event_loop.run_app(&mut app)?;
         if let Some(error)=app.failure{return Err(error);}
         Ok(())
