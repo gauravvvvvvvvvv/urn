@@ -28,6 +28,7 @@ use crate::toolbar::{self, Toolbar};
 use crate::session_store::{MAX_TABS, SessionStore, Snapshot, persistable};
 use crate::library::Library;
 use crate::workspace::{self, TabMeta};
+use crate::console_log::ConsoleLog;
 
 pub enum HostEvent {
     Wake,
@@ -123,6 +124,7 @@ impl ApplicationHandler<HostEvent> for App {
 struct Tab {
     id: ViewId,
     chrome: TabMeta,
+    console: ConsoleLog,
     url: Option<Url>,
     title: Option<String>,
     cursor: Cursor,
@@ -159,6 +161,8 @@ struct Host {
     next_tab_command: u16,
     record_history: bool,
     strip_dirty: bool,
+    console_visible: bool,
+    console_dirty: bool,
 }
 
 impl Host {
@@ -231,6 +235,8 @@ impl Host {
             next_tab_command: workspace::FIRST_TAB_COMMAND,
             record_history: true,
             strip_dirty: true,
+            console_visible: false,
+            console_dirty: false,
         };
         let restored = host.session_store.as_ref().and_then(|store| store.initial().cloned());
         if let Some(snapshot) = restored {
@@ -320,6 +326,7 @@ impl Host {
         self.views.push(Tab {
             id,
             chrome: TabMeta { command, workspace: self.current_workspace, pinned: false },
+            console: ConsoleLog::default(),
             title: None,
             url: target,
             cursor: Cursor::default(),
@@ -335,6 +342,14 @@ impl Host {
         self.toolbar.set_view_label(self.views.len() - 1, &label);
         self.strip_dirty = true;
         Ok(id)
+    }
+
+    fn refresh_console(&mut self) {
+        if !self.console_visible || !self.console_dirty { return; }
+        self.console_dirty = false;
+        let text = self.active.and_then(|i| self.views.get(i))
+            .map(|tab| tab.console.text()).unwrap_or_default();
+        self.toolbar.set_console_text(&text);
     }
 
     fn refresh_strip(&mut self) {
@@ -508,6 +523,7 @@ impl Host {
         self.views[index] = Tab {
             id: fresh,
             chrome,
+            console: ConsoleLog::default(),
             url: Some(target.clone()),
             title: None,
             cursor: Cursor::default(),
@@ -553,6 +569,7 @@ impl Host {
         self.toolbar.set_history(tab.back && !tab.crashed, tab.forward && !tab.crashed);
         self.session_dirty |= self.active != Some(index);
         self.active = Some(index);
+        self.console_dirty = true;
         self.current_workspace = self.views[index].chrome.workspace;
         self.strip_dirty = true;
         self.refresh_strip();
@@ -659,6 +676,17 @@ impl Host {
                 self.create_tab(target)?;
                 self.switch_to(self.views.len() - 1)?;
             }
+            toolbar::CONSOLE => {
+                self.console_visible = !self.console_visible;
+                self.toolbar.set_console_visible(self.console_visible);
+                if !self.console_visible {
+                    for tab in &mut self.views { tab.console.clear(); }
+                    self.toolbar.set_console_text("");
+                }
+                self.console_dirty = true;
+                self.resize();
+                self.toolbar.status(if self.console_visible { "Console recording (in memory only)" } else { "Console cleared" });
+            }
             toolbar::RECORD_HISTORY => {
                 self.record_history = !self.record_history;
                 self.strip_dirty = true;
@@ -708,6 +736,7 @@ impl Host {
         self.refresh_library();
         self.flush_library();
         self.refresh_strip();
+        self.refresh_console();
         Ok(())
     }
 
@@ -762,6 +791,10 @@ impl Host {
                                 self.strip_dirty = true;
                                 self.toolbar.set_view_label(index, &tab_label(tab.title.as_deref(), tab.url.as_ref()));
                             }
+                        }
+                        ViewEvent::Console(message) if self.console_visible => {
+                            self.views[index].console.push(&message);
+                            self.console_dirty |= active;
                         }
                         ViewEvent::CursorChanged(cursor) => {
                             if let Some(tab) = self.views.iter_mut().find(|tab| tab.id == id) {
@@ -840,6 +873,7 @@ impl Host {
             self.update_bookmark_state();
         }
         self.refresh_strip();
+        self.refresh_console();
     }
 
     fn page_event(&mut self, event: WindowEvent) -> Result<(), EngineError> {
