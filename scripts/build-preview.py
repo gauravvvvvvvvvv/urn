@@ -72,8 +72,13 @@ def build(profile, allow_network, refresh_lock, log):
     if fresh:
         # Keep previously selected versions whenever Cargo can reuse them.
         shutil.copy2(ENGINE / "Cargo.lock", lock)
+    # Match the existing engine host build instead of forcing a new target cache.
+    version = subprocess.check_output(["rustc", "-vV"], cwd=ROOT, env=env, text=True)
+    require("host: x86_64-pc-windows-msvc" in version.splitlines(),
+            "Use the pinned Windows x64 MSVC Rust host.")
+    require(not env.get("CARGO_BUILD_TARGET") or env["CARGO_BUILD_TARGET"] == "x86_64-pc-windows-msvc",
+            "Unexpected CARGO_BUILD_TARGET.")
     cmd = ["cargo", "build", "-p", "urn-browser", "--profile", profile,
-           "--target", "x86_64-pc-windows-msvc",
            "--message-format=json-render-diagnostics"]
     if not allow_network:
         cmd.append("--offline")
