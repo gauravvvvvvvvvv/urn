@@ -11,8 +11,9 @@ use urn_engine::{RequestPolicy, Url};
 
 pub const MAX_TABS: usize = 64;
 const MAX_URL_BYTES: usize = 16_384;
-const MAX_BYTES: usize = 128 + MAX_TABS * (MAX_URL_BYTES + 1);
-const VERSION: &str = "URN-SESSION-1";
+const MAX_BYTES: usize = 128 + MAX_TABS * (MAX_URL_BYTES + 8);
+const VERSION: &str = "URN-SESSION-2";
+const LEGACY_VERSION: &str = "URN-SESSION-1";
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
@@ -28,6 +29,8 @@ pub fn persistable(url: &Url) -> bool {
 pub struct Snapshot {
     pub active: usize,
     pub tabs: Vec<Url>,
+    pub tab_metadata: Vec<(usize, bool)>,
+    pub record_history: bool,
 }
 
 impl Snapshot {
@@ -36,6 +39,8 @@ impl Snapshot {
             || self.tabs.len() > MAX_TABS
             || self.active >= self.tabs.len()
             || !self.tabs.iter().all(persistable)
+            || self.tab_metadata.len() != self.tabs.len()
+            || self.tab_metadata.iter().any(|(workspace, _)| *workspace >= crate::workspace::WORKSPACES.len())
         {
             return Err(invalid("invalid session tab list"));
         }
@@ -44,10 +49,9 @@ impl Snapshot {
 
     fn encode(&self) -> io::Result<String> {
         self.validate()?;
-        let mut text = format!("{VERSION}\n{}\n", self.active);
-        for url in &self.tabs {
-            text.push_str(url.as_str());
-            text.push('\n');
+        let mut text = format!("{VERSION}\n{}\n{}\n", self.active, u8::from(self.record_history));
+        for (url, (workspace, pinned)) in self.tabs.iter().zip(&self.tab_metadata) {
+            text.push_str(&format!("{workspace}\t{}\t{url}\n", u8::from(*pinned)));
         }
         Ok(text)
     }
@@ -57,14 +61,30 @@ impl Snapshot {
             return Err(invalid("invalid session file size or termination"));
         }
         let mut lines = text.split_terminator('\n');
-        if lines.next() != Some(VERSION) {
-            return Err(invalid("unsupported session version"));
-        }
+        let legacy = match lines.next() {
+            Some(VERSION) => false,
+            Some(LEGACY_VERSION) => true,
+            _ => return Err(invalid("unsupported session version")),
+        };
         let active = lines.next()
             .and_then(|line| line.parse::<usize>().ok())
             .ok_or_else(|| invalid("invalid session active index"))?;
+        let flag = |text: Option<&str>| match text {
+            Some("0") => Ok(false), Some("1") => Ok(true),
+            _ => Err(invalid("invalid session flag")),
+        };
+        let record_history = if legacy { true } else { flag(lines.next())? };
         let mut tabs = Vec::new();
+        let mut tab_metadata = Vec::new();
         for line in lines {
+            let (workspace, pinned, line) = if legacy { (0, false, line) } else {
+                let mut parts = line.splitn(3, '\t');
+                let workspace = parts.next().and_then(|v| v.parse::<usize>().ok())
+                    .ok_or_else(|| invalid("invalid workspace index"))?;
+                let pinned = flag(parts.next())?;
+                let url = parts.next().ok_or_else(|| invalid("missing tab URL"))?;
+                (workspace, pinned, url)
+            };
             if tabs.len() >= MAX_TABS || line.len() > MAX_URL_BYTES
                 || line.is_empty() || line.chars().any(|c| c.is_control() || c.is_whitespace())
             {
@@ -72,8 +92,9 @@ impl Snapshot {
             }
             let url = Url::parse(line).map_err(|_| invalid("invalid session URL"))?;
             tabs.push(url);
+            tab_metadata.push((workspace, pinned));
         }
-        let snapshot = Self { active, tabs };
+        let snapshot = Self { active, tabs, tab_metadata, record_history };
         snapshot.validate()?;
         Ok(snapshot)
     }
@@ -177,6 +198,8 @@ mod tests {
             active: 1,
             tabs: vec![Url::parse("https://example.com/a?x=1#fragment").unwrap(),
                        Url::parse("about:blank").unwrap()],
+            tab_metadata: vec![(0, true), (2, false)],
+            record_history: false,
         }
     }
 
@@ -195,7 +218,12 @@ mod tests {
         ] {
             assert!(Snapshot::decode(text).is_err(), "{text:?}");
         }
-        let oversized = format!("{VERSION}\n0\n{}", "about:blank\n".repeat(MAX_TABS + 1));
+        let migrated = Snapshot::decode("URN-SESSION-1\n0\nabout:blank\n").unwrap();
+        assert_eq!(migrated.tab_metadata, vec![(0, false)]);
+        assert!(migrated.record_history);
+        assert!(Snapshot::decode("URN-SESSION-2\n0\n0\n3\t0\tabout:blank\n").is_err());
+        assert!(Snapshot::decode("URN-SESSION-2\n0\n0\n0\t2\tabout:blank\n").is_err());
+        let oversized = format!("{VERSION}\n0\n1\n{}", "0\t0\tabout:blank\n".repeat(MAX_TABS + 1));
         assert!(Snapshot::decode(&oversized).is_err());
     }
 
