@@ -26,6 +26,7 @@ use winit::window::{CursorIcon, Window, WindowId};
 use crate::browser_model::{navigation_target, shortcut, tab_label, RecentlyClosed};
 use crate::toolbar::{self, Toolbar};
 use crate::session_store::{MAX_TABS, SessionStore, Snapshot, persistable};
+use crate::library::Library;
 
 pub enum HostEvent {
     Wake,
@@ -42,12 +43,14 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let session_store = std::env::var_os("URN_SESSION_FILE")
         .map(|path| SessionStore::open(std::path::PathBuf::from(path)))
         .transpose()?;
+    let library = Library::open(std::env::var_os("URN_LIBRARY_FILE").map(std::path::PathBuf::from))?;
     let mut app = App {
         proxy: event_loop.create_proxy(),
         host: None,
         failure: None,
         start,
         session_store,
+        library: Some(library),
     };
     event_loop.run_app(&mut app)?;
     if let Some(error) = app.failure {
@@ -62,12 +65,13 @@ struct App {
     failure: Option<Box<dyn Error>>,
     start: Option<Url>,
     session_store: Option<SessionStore>,
+    library: Option<Library>,
 }
 
 impl ApplicationHandler<HostEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.host.is_none() {
-            match Host::start(event_loop, self.proxy.clone(), self.start.take(), self.session_store.take()) {
+            match Host::start(event_loop, self.proxy.clone(), self.start.take(), self.session_store.take(), self.library.take().unwrap_or_default()) {
                 Ok(host) => self.host = Some(host),
                 Err(error) => {
                     self.failure = Some(error);
@@ -100,6 +104,7 @@ impl ApplicationHandler<HostEvent> for App {
             match event {
                 WindowEvent::CloseRequested => {
                     host.persist_session();
+                    host.flush_library();
                     self.host = None;
                     event_loop.exit();
                 }
@@ -146,6 +151,8 @@ struct Host {
     consumed_shortcuts: HashSet<KeyCode>,
     session_store: Option<SessionStore>,
     session_dirty: bool,
+    library: Library,
+    library_dirty: bool,
 }
 
 impl Host {
@@ -154,6 +161,7 @@ impl Host {
         proxy: EventLoopProxy<HostEvent>,
         start: Option<Url>,
         session_store: Option<SessionStore>,
+        library: Library,
     ) -> Result<Self, Box<dyn Error>> {
         let parent = event_loop.create_window(
             Window::default_attributes()
@@ -211,6 +219,8 @@ impl Host {
             consumed_shortcuts: HashSet::new(),
             session_store,
             session_dirty: true,
+            library,
+            library_dirty: true,
         };
         let restored = host.session_store.as_ref().and_then(|store| store.initial().cloned());
         if let Some(snapshot) = restored {
@@ -231,6 +241,7 @@ impl Host {
             host.new_view()?;
         }
         host.persist_session();
+        host.refresh_library();
         Ok(host)
     }
 
@@ -333,6 +344,42 @@ impl Host {
         }
     }
 
+    fn refresh_library(&mut self) {
+        if self.library_dirty {
+            self.toolbar.set_library_lists(self.library.bookmarks(), self.library.history());
+            self.library_dirty = false;
+        }
+        self.update_bookmark_state();
+    }
+
+    fn update_bookmark_state(&self) {
+        self.toolbar.set_bookmarked(self.active.and_then(|index| self.views.get(index))
+            .and_then(|tab| tab.url.as_ref()).is_some_and(|url| self.library.contains(url)));
+    }
+
+    fn flush_library(&mut self) {
+        if let Err(error) = self.library.flush() {
+            eprintln!("Library save failed: {error}");
+            self.toolbar.status("Library save failed; changes retained in memory");
+        }
+    }
+
+    fn navigate_active(&mut self, url: &Url) -> Result<(), EngineError> {
+        let Some(id) = self.active_id() else { return Ok(()) };
+        if self.active.is_some_and(|index| self.views[index].crashed) {
+            self.recover_active(url)?;
+        } else {
+            self.engine.navigate(id, url)?;
+            if let Some(index) = self.active {
+                self.views[index].restore_pending = false;
+                self.views[index].awaiting_initial_url = false;
+            }
+        }
+        self.toolbar.set_address(url.as_str());
+        self.focus_page()?;
+        Ok(())
+    }
+
     fn close_active(&mut self) -> Result<(), EngineError> {
         let Some(index) = self.active else {
             return Ok(());
@@ -430,6 +477,7 @@ impl Host {
         self.session_dirty |= self.active != Some(index);
         self.active = Some(index);
         self.update_title();
+        self.update_bookmark_state();
         self.focus_page()?;
         self.engine.focus(id, true)?;
         self.page.request_redraw();
@@ -506,24 +554,43 @@ impl Host {
                     self.switch_to(index)?;
                 }
             }
+            toolbar::TOGGLE_BOOKMARK => {
+                if let Some(index) = self.active {
+                    let tab = &self.views[index];
+                    if let Some(url) = &tab.url {
+                        match self.library.toggle_bookmark(url, tab.title.as_deref()) {
+                            Ok(added) => {
+                                self.library_dirty = true;
+                                self.toolbar.status(if added { "Bookmark added" } else { "Bookmark removed" });
+                            }
+                            Err(error) => self.toolbar.status(&error.to_string()),
+                        }
+                    }
+                }
+            }
+            toolbar::BOOKMARKS | toolbar::HISTORY => {
+                if let Some(index) = self.toolbar.library_selection(action) {
+                    let entries = if action == toolbar::BOOKMARKS { self.library.bookmarks() } else { self.library.history() };
+                    if let Some(target) = entries.get(index).map(|entry| entry.url.clone()) {
+                        self.navigate_active(&target)?;
+                    }
+                }
+            }
+            toolbar::CLEAR_HISTORY => {
+                self.library.clear_history();
+                self.library_dirty = true;
+                self.toolbar.status("Recent pages cleared");
+            }
             toolbar::GO => {
                 let typed = self.toolbar.address();
                 let url = navigation_target(&typed)?;
-                if self.active.is_some_and(|index| self.views[index].crashed) {
-                    self.recover_active(&url)?;
-                } else {
-                    self.engine.navigate(id, &url)?;
-                    if let Some(index) = self.active {
-                        self.views[index].restore_pending = false;
-                        self.views[index].awaiting_initial_url = false;
-                    }
-                }
-                self.toolbar.set_address(url.as_str());
-                self.focus_page()?;
+                self.navigate_active(&url)?;
             }
             _ => {}
         }
         self.persist_session();
+        self.refresh_library();
+        self.flush_library();
         Ok(())
     }
 
@@ -605,6 +672,15 @@ impl Host {
                             if let Some(tab) = self.views.iter_mut().find(|tab| tab.id == id) {
                                 tab.status = status;
                             }
+                            if state == NavigationState::Complete {
+                                let tab = &self.views[index];
+                                if !tab.restore_pending && !tab.awaiting_initial_url && !tab.crashed {
+                                    if let Some(url) = &tab.url {
+                                        self.library.visit(url, tab.title.as_deref());
+                                        self.library_dirty = true;
+                                    }
+                                }
+                            }
                             if active { self.toolbar.status(status); }
                         }
                         ViewEvent::NavigationBlocked if active => {
@@ -638,6 +714,12 @@ impl Host {
             }
         }
         self.persist_session();
+        if self.library_dirty {
+            self.refresh_library();
+            self.flush_library();
+        } else {
+            self.update_bookmark_state();
+        }
     }
 
     fn page_event(&mut self, event: WindowEvent) -> Result<(), EngineError> {
