@@ -42,6 +42,24 @@ impl Drop for TempRoot {
     }
 }
 
+/// Independent of the normal browser's lifetime. The child creates its own
+/// nested root; this supervisor removes the outer root even after abnormal
+/// child exit. No arbitrary path or executable is accepted from web content.
+#[cfg(windows)]
+pub fn supervise(executable: io::Result<PathBuf>) -> io::Result<std::process::ExitStatus> {
+    let root = TempRoot::create(&std::env::temp_dir())?;
+    let mut command = std::process::Command::new(executable?);
+    command.arg("--temporary-window")
+        .env("TEMP", root.path()).env("TMP", root.path())
+        .env_remove("URN_SESSION_FILE").env_remove("URN_LIBRARY_FILE")
+        .env_remove("URN_SITE_PROFILE_DIR");
+    let result = command.status();
+    // Even if spawn fails or the host crashes, attempt removal. Surviving
+    // renderer handles can prevent deletion; report failure, never sweep.
+    root.cleanup()?;
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
