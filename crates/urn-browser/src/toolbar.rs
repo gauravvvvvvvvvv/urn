@@ -49,6 +49,9 @@ pub const DUPLICATE_TAB: u16 = 25;
 pub const RECORD_HISTORY: u16 = 26;
 pub const CONSOLE: u16 = 27;
 const CONSOLE_TEXT: u16 = 28;
+pub const SPLIT_TOGGLE: u16 = 29;
+pub const SPLIT_GO: u16 = 30;
+const SPLIT_ADDRESS: u16 = 31;
 
 pub fn hwnd(window: &Window) -> io::Result<HWND> {
     match window.window_handle().map(|handle| handle.as_raw()) {
@@ -120,10 +123,10 @@ unsafe extern "system" fn on_message(
                 (GetKeyState(i32::from(VK_CONTROL)) < 0,
                  GetKeyState(i32::from(VK_SHIFT)) < 0,
                  GetKeyState(i32::from(VK_MENU)) < 0,
-                 GetDlgCtrlID(window) == i32::from(ADDRESS))
+                 GetDlgCtrlID(window))
             };
-            if address && wparam == usize::from(VK_RETURN) && !ctrl && !alt {
-                Some(GO)
+            if (address == i32::from(ADDRESS) || address == i32::from(SPLIT_ADDRESS)) && wparam == usize::from(VK_RETURN) && !ctrl && !alt {
+                Some(if address == i32::from(SPLIT_ADDRESS) { SPLIT_GO } else { GO })
             } else {
                 let action = crate::browser_model::shortcut(key, ctrl, shift, alt);
                 // Bit 30 is the previous key state; do not repeat destructive
@@ -138,7 +141,7 @@ unsafe extern "system" fn on_message(
             let id = wparam as u16;
             let notification = (wparam >> 16) as u32;
             match id {
-                BACK..=CLOSE_VIEW | REOPEN_VIEW | TOGGLE_BOOKMARK | CLEAR_HISTORY | MOVE_WORKSPACE | PIN_TAB | DUPLICATE_TAB | RECORD_HISTORY | CONSOLE if notification == 0 => Some(id),
+                BACK..=CLOSE_VIEW | REOPEN_VIEW | TOGGLE_BOOKMARK | CLEAR_HISTORY | MOVE_WORKSPACE | PIN_TAB | DUPLICATE_TAB | RECORD_HISTORY | CONSOLE | SPLIT_TOGGLE | SPLIT_GO if notification == 0 => Some(id),
                 VIEWS | BOOKMARKS | HISTORY | WORKSPACE if notification == CBN_SELCHANGE => Some(id),
                 crate::workspace::FIRST_TAB_COMMAND..=crate::workspace::LAST_TAB_COMMAND if notification == 0 => Some(id),
                 _ => None,
@@ -175,6 +178,10 @@ pub struct Toolbar {
     console_button: HWND,
     console_text: HWND,
     console_visible: bool,
+    split_button: HWND,
+    split_address: HWND,
+    split_go: HWND,
+    split_visible: bool,
     parent: HWND,
     proxy: EventLoopProxy<HostEvent>,
     strip: BTreeMap<u16, (HWND, Subclass)>,
@@ -238,11 +245,18 @@ impl Toolbar {
         let console_button = control(parent, CONSOLE, w!("BUTTON"), w!("Console"), 0, 0)?;
         let console_text = control(parent, CONSOLE_TEXT, w!("EDIT"), w!(""),
             ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32 | WS_VSCROLL, WS_EX_CLIENTEDGE)?;
-        unsafe { ShowWindow(console_text, SW_HIDE) };
+        let split_button = control(parent, SPLIT_TOGGLE, w!("BUTTON"), w!("Split"), 0, 0)?;
+        let split_address = control(parent, SPLIT_ADDRESS, w!("EDIT"), w!("about:blank"), ES_AUTOHSCROLL as u32, WS_EX_CLIENTEDGE)?;
+        let split_go = control(parent, SPLIT_GO, w!("BUTTON"), w!("Right: Go"), 0, 0)?;
+        unsafe {
+            ShowWindow(console_text, SW_HIDE);
+            ShowWindow(split_address, SW_HIDE);
+            ShowWindow(split_go, SW_HIDE);
+        };
         let parent_subclass = Subclass::install(parent, proxy.clone())?;
         let mut control_subclasses = Vec::new();
         for window in std::iter::once(address).chain(std::iter::once(views))
-            .chain([bookmark, bookmarks, history, clear_history, workspace, move_workspace, pin_tab, duplicate_tab, record_history, console_button, console_text])
+            .chain([bookmark, bookmarks, history, clear_history, workspace, move_workspace, pin_tab, duplicate_tab, record_history, console_button, console_text, split_button, split_address, split_go])
             .chain(buttons.iter().map(|(window, _)| *window)) {
             control_subclasses.push(Subclass::install(window, proxy.clone())?);
         }
@@ -259,6 +273,7 @@ impl Toolbar {
             clear_history,
             workspace, move_workspace, pin_tab, duplicate_tab, record_history,
             console_button, console_text, console_visible: false,
+            split_button, split_address, split_go, split_visible: false,
             parent, proxy, strip: BTreeMap::new(),
         })
     }
@@ -276,6 +291,9 @@ impl Toolbar {
             move_window(*button, right, edge, scaled(*logical_width), row_height);
             right -= gap;
         }
+        right -= scaled(86);
+        move_window(self.split_button, right, edge, scaled(86), row_height);
+        right -= gap;
         move_window(self.views, edge, edge, (right - edge).max(1), scaled(220));
         let mut x = edge;
         for (button, logical_width) in &self.buttons[..5] {
@@ -303,11 +321,37 @@ impl Toolbar {
             x += scaled(logical_width) + gap;
         }
         move_window(self.status, edge, scaled(165), (width - 2 * edge).max(1), scaled(19));
+        let mut top = 189;
+        if self.split_visible {
+            let go_width = scaled(95);
+            move_window(self.split_address, edge, scaled(top), (width - 2*edge - gap - go_width).max(1), row_height);
+            move_window(self.split_go, width - edge - go_width, scaled(top), go_width, row_height);
+            top += 32;
+        }
         if self.console_visible {
-            move_window(self.console_text, edge, scaled(189), (width - 2 * edge).max(1), scaled(100));
-            scaled(294)
-        } else { scaled(189) }
+            move_window(self.console_text, edge, scaled(top), (width - 2 * edge).max(1), scaled(100));
+            top += 105;
+        }
+        scaled(top)
     }
+
+    pub fn set_split_visible(&mut self, visible: bool) {
+        self.split_visible = visible;
+        set_text(self.split_button, if visible { "Close split" } else { "Split" });
+        unsafe {
+            ShowWindow(self.split_address, if visible { SW_SHOWNA } else { SW_HIDE });
+            ShowWindow(self.split_go, if visible { SW_SHOWNA } else { SW_HIDE });
+        }
+    }
+
+    pub fn split_address(&self) -> String {
+        let mut buffer = vec![0; 16_385];
+        let len = unsafe { GetWindowTextW(self.split_address, buffer.as_mut_ptr(), buffer.len() as i32) };
+        String::from_utf16_lossy(&buffer[..len.max(0) as usize])
+    }
+
+    pub fn set_split_address(&self, address: &str) { set_text(self.split_address, address); }
+    pub fn split_address_has_focus(&self) -> bool { unsafe { GetFocus() == self.split_address } }
 
     pub fn set_console_visible(&mut self, visible: bool) {
         self.console_visible = visible;
