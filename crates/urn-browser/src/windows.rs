@@ -130,6 +130,7 @@ struct Tab {
     crashed: bool,
     restore_pending: bool,
     awaiting_initial_url: bool,
+    zoom_percent: u16,
 }
 
 struct Host {
@@ -188,6 +189,7 @@ impl Host {
         let wake_pending = Arc::new(AtomicBool::new(false));
         let pending = wake_pending.clone();
         let config = EngineConfig {
+            persistent_profile: std::env::var_os("URN_SITE_PROFILE_DIR").map(std::path::PathBuf::from),
             experimental_multiprocess: std::env::var_os("URN_EXPERIMENTAL_MULTIPROCESS").is_some(),
             #[cfg(feature = "brave-content-blocking")]
             content_filter_list: read_content_filters()?,
@@ -305,6 +307,7 @@ impl Host {
             crashed: false,
             restore_pending,
             awaiting_initial_url: restore_pending,
+            zoom_percent: 100,
         });
         self.session_dirty = true;
         self.toolbar.add_view();
@@ -415,7 +418,12 @@ impl Host {
     fn recover_active(&mut self, target: &Url) -> Result<(), EngineError> {
         let Some(index) = self.active else { return Ok(()) };
         let old = self.views[index].id;
+        let zoom_percent = self.views[index].zoom_percent;
         let fresh = self.engine.create_view(self.viewport)?;
+        if let Err(error) = self.engine.set_page_zoom(fresh, f32::from(zoom_percent) / 100.0) {
+            let _ = self.engine.destroy_view(fresh);
+            return Err(error);
+        }
         if let Err(error) = self.engine.navigate(fresh, target) {
             let _ = self.engine.destroy_view(fresh);
             return Err(error);
@@ -440,6 +448,7 @@ impl Host {
             crashed: false,
             restore_pending: false,
             awaiting_initial_url: target.as_str() != "about:blank",
+            zoom_percent,
         };
         self.composing = false;
         self.session_dirty = true;
@@ -553,6 +562,20 @@ impl Host {
                 {
                     self.switch_to(index)?;
                 }
+            }
+            toolbar::ZOOM_IN | toolbar::ZOOM_OUT | toolbar::ZOOM_RESET => {
+                const STEPS: [u16; 14] = [50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
+                let index = self.active.expect("active tab");
+                let old = self.views[index].zoom_percent;
+                let next = match action {
+                    toolbar::ZOOM_IN => STEPS.iter().copied().find(|step| *step > old).unwrap_or(old),
+                    toolbar::ZOOM_OUT => STEPS.iter().copied().rev().find(|step| *step < old).unwrap_or(old),
+                    _ => 100,
+                };
+                self.engine.set_page_zoom(id, f32::from(next) / 100.0)?;
+                self.views[index].zoom_percent = next;
+                self.toolbar.status(&format!("Page zoom {next}%"));
+                self.page.request_redraw();
             }
             toolbar::TOGGLE_BOOKMARK => {
                 if let Some(index) = self.active {
@@ -807,6 +830,9 @@ impl Host {
                     PhysicalKey::Code(KeyCode::Tab) => "Tab",
                     PhysicalKey::Code(KeyCode::ArrowLeft) => "Left",
                     PhysicalKey::Code(KeyCode::ArrowRight) => "Right",
+                    PhysicalKey::Code(KeyCode::Equal | KeyCode::NumpadAdd) => "Plus",
+                    PhysicalKey::Code(KeyCode::Minus | KeyCode::NumpadSubtract) => "Minus",
+                    PhysicalKey::Code(KeyCode::Digit0 | KeyCode::Numpad0) => "Zero",
                     _ => "",
                 };
                 if !self.composing && let Some(action) = shortcut(
