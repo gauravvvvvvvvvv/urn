@@ -33,7 +33,7 @@ def git(repo, *args):
     ).strip()
 
 
-def check_engine(persistent):
+def check_engine(persistent, responses):
     pin = tomllib.loads((ROOT / "engine.lock").read_text(encoding="utf-8"))
     require(ENGINE.is_dir(), "Expected the existing sibling urn-engine checkout.")
     revision = git(ENGINE, "rev-parse", "HEAD")
@@ -47,6 +47,10 @@ def check_engine(persistent):
     patches = dict(PATCHES)
     if persistent:
         patches['servo-storage'] = 'servo-storage-0.8.0'
+    if responses:
+        source = ENGINE / 'upstream/vendor/servo-net-0.8.0/fetch/methods.rs'
+        if 'pub mod urn_response_metadata {' not in source.read_text(encoding='utf-8'):
+            raise RuntimeError('Apply the reviewed response-metadata patch first')
     for name, directory in patches.items():
         expected = ENGINE / "upstream" / "vendor" / directory
         require((expected / "Cargo.toml").is_file(),
@@ -66,7 +70,7 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def build(profile, allow_network, refresh_lock, log, persistent):
+def build(profile, allow_network, refresh_lock, log, persistent, responses):
     env = os.environ.copy()
     env.setdefault("CARGO_BUILD_JOBS", "1")
     env.setdefault("CARGO_TARGET_DIR", str(ENGINE / "target"))
@@ -85,6 +89,8 @@ def build(profile, allow_network, refresh_lock, log, persistent):
            "--message-format=json-render-diagnostics"]
     if persistent:
         cmd.extend(["--features", "persistent-profile"])
+    if responses:
+        cmd.extend(["--features", "response-metadata"])
     if not allow_network:
         cmd.append("--offline")
     if not fresh and not refresh_lock:
@@ -116,7 +122,7 @@ def build(profile, allow_network, refresh_lock, log, persistent):
     return exe, angle
 
 
-def test_browser(profile, angle, allow_network, log, persistent):
+def test_browser(profile, angle, allow_network, log, persistent, responses):
     env = os.environ.copy()
     env.setdefault("CARGO_BUILD_JOBS", "1")
     env.setdefault("CARGO_TARGET_DIR", str(ENGINE / "target"))
@@ -124,6 +130,8 @@ def test_browser(profile, angle, allow_network, log, persistent):
     cmd = ["cargo", "test", "--locked", "-p", "urn-browser", "--profile", profile]
     if persistent:
         cmd.extend(["--features", "persistent-profile"])
+    if responses:
+        cmd.extend(["--features", "response-metadata"])
     if not allow_network:
         cmd.append("--offline")
     print(" ".join(cmd), flush=True)
@@ -138,7 +146,7 @@ def test_browser(profile, angle, allow_network, log, persistent):
         require(proc.wait() == 0, f"Browser unit tests failed; see {log}.")
 
 
-def stage(exe, angle, profile, revision, destination, persistent):
+def stage(exe, angle, profile, revision, destination, persistent, responses):
     destination.mkdir()
     sources = {
         "urn-browser.exe": exe,
@@ -170,7 +178,7 @@ def stage(exe, angle, profile, revision, destination, persistent):
         "engine_revision": revision,
         "browser_dirty": bool(git(ROOT, "status", "--porcelain")),
         "engine_dirty": bool(git(ENGINE, "status", "--porcelain")),
-        "profile": profile, "features": FEATURES + (["persistent-profile"] if persistent else []), "sha256": hashes,
+        "profile": profile, "features": FEATURES + (["persistent-profile"] if persistent else []) + (["response-metadata"] if responses else []), "sha256": hashes,
     }
     (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     for name, checksum in hashes.items():
@@ -183,18 +191,19 @@ def main():
     parser.add_argument("--profile", choices=("dev", "dev-optimized", "release"), default="dev")
     parser.add_argument("--allow-network", action="store_true", help="Permit Cargo dependency downloads.")
     parser.add_argument("--refresh-lock", action="store_true", help="Allow Cargo to reconcile a stale browser lockfile.")
+    parser.add_argument("--response-metadata", action="store_true", help="Require the reviewed response metadata override.")
     parser.add_argument("--persistent-profile", action="store_true", help="Require the reviewed storage override and build with persistent-profile.")
     parser.add_argument("--test", action="store_true", help="Run locked browser unit tests using the built ANGLE runtime.")
     args = parser.parse_args()
     require(sys.platform == "win32" and sys.maxsize > 2**32, "Use x64 Python on Windows in the existing compiler shell.")
-    revision = check_engine(args.persistent_profile)
+    revision = check_engine(args.persistent_profile, args.response_metadata)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     preview = ROOT / "target/preview"
     preview.mkdir(parents=True, exist_ok=True)
-    exe, angle = build(args.profile, args.allow_network, args.refresh_lock, preview / f"{stamp}.log", args.persistent_profile)
+    exe, angle = build(args.profile, args.allow_network, args.refresh_lock, preview / f"{stamp}.log", args.persistent_profile, args.response_metadata)
     if args.test:
-        test_browser(args.profile, angle, args.allow_network, preview / f"{stamp}-tests.log", args.persistent_profile)
-    stage(exe, angle, args.profile, revision, preview / stamp, args.persistent_profile)
+        test_browser(args.profile, angle, args.allow_network, preview / f"{stamp}-tests.log", args.persistent_profile, args.response_metadata)
+    stage(exe, angle, args.profile, revision, preview / stamp, args.persistent_profile, args.response_metadata)
 
 
 if __name__ == "__main__":
