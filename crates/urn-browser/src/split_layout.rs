@@ -2,15 +2,31 @@
 //! Physical-pixel geometry shared by the native split view and unit tests.
 
 pub fn pane_widths(width: u32, gutter: u32) -> Option<(u32, u32)> {
+    pane_widths_ratio(width, gutter, 50)
+}
+
+/// The selected integer percentage is constrained to 25–75%.
+pub fn pane_widths_ratio(width: u32, gutter: u32, left_percent: u32) -> Option<(u32, u32)> {
+    if !(25..=75).contains(&left_percent) { return None; }
     let usable = width.checked_sub(gutter)?;
     if usable < 2 { return None; }
-    let left = usable / 2;
+    let left = ((u64::from(usable) * u64::from(left_percent)) / 100) as u32;
+    let left = left.clamp(1, usable - 1);
     Some((left, usable - left))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asymmetric_widths_and_overflow() {
+        assert_eq!(pane_widths_ratio(1006, 6, 25), Some((250,750)));
+        assert_eq!(pane_widths_ratio(1006, 6, 75), Some((750,250)));
+        assert_eq!(pane_widths_ratio(8, 6, 25), Some((1,1)));
+        assert_eq!(pane_widths_ratio(100, 6, 76), None);
+        assert_eq!(pane_widths_ratio(u32::MAX, 0, 75).map(|(a,b)| a+b), Some(u32::MAX));
+    }
 
     #[test]
     fn widths_cover_exactly_the_available_space_without_overlap() {
