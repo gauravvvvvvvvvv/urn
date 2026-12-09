@@ -69,12 +69,19 @@ mod fixture {
         }
         fn action(&mut self, action:DebugAction)->Result<()>{self.session.debugger_action(action)?;Ok(())}
         fn breakpoint(&mut self,remove:bool)->Result<()>{self.session.debugger_breakpoint(&self.source,3,0,remove)?;Ok(())}
+        fn settle(&mut self)->Result<()>{
+            self.wait("actor final reply",|d,_|!d.session.debugger_pending().unwrap_or(true))
+        }
         fn acceptance(&mut self)->Result<()>{
             self.wait("running fixture",|d,_|d.pulse>=2)?;
             self.action(DebugAction::Discover)?;
             self.wait("real actor discovery",|_,p|p.iter().any(|v|v.get("breakpointList").is_some()))?;
+            self.settle()?;
+            self.action(DebugAction::Attach)?;
+            self.settle()?;
             self.action(DebugAction::Sources)?;
             self.wait("real source enumeration",|d,p|p.iter().any(|v|v["sources"].as_array().is_some_and(|a|a.iter().any(|s|s["url"].as_str()==Some(d.source.as_str())))))?;
+            self.settle()?;
             self.breakpoint(false)?;
             self.wait("breakpoint pause event",|_,p|p.iter().any(|v|v["type"]=="paused"&&v["why"]["type"]=="breakpoint"&&v["frame"].is_object()))?;
             // Drain queued title messages before checking the actual JS heartbeat.
@@ -82,20 +89,26 @@ mod fixture {
             let paused=self.pulse;
             for _ in 0..20{self.pump()?;thread::sleep(Duration::from_millis(20));}
             if self.pulse!=paused{return Err("heartbeat continued through breakpoint".into());}
+            self.settle()?;
             self.action(DebugAction::StepOver)?;
             self.wait("step pause event",|_,p|p.iter().any(|v|v["type"]=="paused"&&matches!(v["why"]["type"].as_str(),Some("resumeLimit"|"step"))&&v["frame"].is_object()))?;
+            self.settle()?;
             self.breakpoint(true)?;
             self.wait("breakpoint removal reply",|_,p|p.iter().any(|v|v["from"].as_str().is_some_and(|s|s.contains("BreakpointList"))&&v.get("type").is_none()))?;
+            self.settle()?;
             self.action(DebugAction::Resume)?;
             self.wait("resumed heartbeat",|d,_|d.pulse>paused+1)?;
+            self.settle()?;
             self.action(DebugAction::Pause)?;
             self.wait("interrupt pause event",|_,p|p.iter().any(|v|v["type"]=="paused"&&v["why"]["type"]!="attached"&&v["frame"].is_object()))?;
             for _ in 0..10{self.pump()?;thread::sleep(Duration::from_millis(10));}
             let paused=self.pulse;
             for _ in 0..20{self.pump()?;thread::sleep(Duration::from_millis(20));}
             if self.pulse!=paused{return Err("heartbeat continued through interrupt".into());}
+            self.settle()?;
             self.action(DebugAction::Resume)?;
             self.wait("second resumed heartbeat",|d,_|d.pulse>paused+1)?;
+            self.settle()?;
             println!("URN_LOCAL_DEBUGGER_ACTUAL_PAUSE_STEP_RESUME=PASS");
             Ok(())
         }
