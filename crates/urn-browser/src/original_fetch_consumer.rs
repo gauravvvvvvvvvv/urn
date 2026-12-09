@@ -57,6 +57,56 @@ pub fn receive(
     result
 }
 
+
+#[cfg(feature = "owned-download")]
+pub fn receive_owned(
+    owned: servo_net::urn_original_stream::OwnedDownload,
+    id: u64, directory: &Path, name: &str, limit: u64, timeout: Duration,
+) -> io::Result<PathBuf> {
+    if timeout.is_zero() || timeout > Duration::from_secs(3600) {
+        return Err(invalid("invalid download deadline"));
+    }
+    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| invalid("invalid deadline"))?;
+    let cancel = owned.cancellation();
+    let mut receiver = DownloadReceiver::default();
+    let mut started = false;
+    let mut count = 0u64;
+    let result = (|| loop {
+        if cancel.is_cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "download cancelled"));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "download deadline exceeded"));
+        }
+        match owned.recv_timeout(remaining.min(Duration::from_millis(100))) {
+            Ok(Message::Headers { status: 200 }) if !started => {
+                receiver.approve(id, directory, name, 200, None, limit, true)?;
+                started = true;
+            },
+            Ok(Message::Chunk { offset, bytes }) if started => {
+                if cancel.is_cancelled() { return Err(invalid("download cancelled")); }
+                receiver.chunk(id, offset, &bytes)?;
+                count = count.checked_add(bytes.len() as u64).ok_or_else(|| invalid("byte count overflow"))?;
+            },
+            Ok(Message::End { received }) if started && received == count => {
+                if Instant::now() >= deadline || !owned.begin_publish() {
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "download cancelled or expired before publication"));
+                }
+                return receiver.finish(id, received, true);
+            },
+            Ok(_) => return Err(invalid("invalid owned response sequence")),
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return Err(invalid("owned response ended without validated EOF")),
+        }
+    })();
+    if result.is_err() {
+        cancel.cancel();
+        receiver.cancel(id);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
