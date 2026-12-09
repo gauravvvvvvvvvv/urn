@@ -27,9 +27,12 @@ LOCK = '.urn-preview-update.lock'
 def read_sequence(path):
     if not path.exists() and not path.is_symlink():
         return 0
-    if path.is_symlink() or not path.is_file():
+    if not install_preview.pack_preview.regular(path):
         raise ValueError('invalid sequence state path')
-    value = json.loads(verify_update.read_bounded(path, 1024))
+    raw = verify_update.read_bounded(path, 1024)
+    value = json.loads(raw, object_pairs_hook=install_preview.strict_object)
+    if raw != verify_update.canonical(value):
+        raise ValueError('noncanonical protected sequence state')
     if not isinstance(value, dict) or set(value) != {'format', 'channel', 'sequence'} or type(value['format']) is not int or value['format'] != 1 or value['channel'] != 'preview' or type(value['sequence']) is not int or not 0 <= value['sequence'] < 2**63:
         raise ValueError('invalid protected preview sequence state')
     return value['sequence']
@@ -61,11 +64,7 @@ def install(manifest, signature, key, fingerprint, installed_sequence, package, 
     # local configuration, not the download. This is not a hostile-local-user boundary.
     if type(installed_sequence) is not int or not 0 <= installed_sequence < 2**63:
         raise ValueError('invalid initial trusted sequence')
-    if root.is_symlink():
-        raise ValueError('install root must not be a symlink')
-    root = root.resolve(strict=True)
-    if not root.is_dir():
-        raise ValueError('install root must be a directory')
+    root = install_preview.trusted_root(root)
     lock = root / LOCK
     # Existing lock (including stale lock after a crash) fails closed. Never
     # remove a lock that this process did not create.
@@ -125,6 +124,28 @@ class Tests(unittest.TestCase):
             args[-2].write_bytes(b'tampered')
             with self.assertRaises(ValueError): install(*args)
             self.assertFalse((args[-1] / STATE).exists())
+
+    def test_corrupt_sequence_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            args = self.fixture(Path(directory))
+            state = args[-1] / STATE
+            for raw in (b'{"channel":"preview","format":1,"sequence":99,"sequence":0}\n',
+                        b'{ "channel":"preview","format":1,"sequence":0 }\n',
+                        b'{"channel":"stable","format":1,"sequence":0}\n'):
+                state.write_bytes(raw)
+                with self.assertRaises(ValueError): install(*args)
+                self.assertEqual(state.read_bytes(),raw)
+                self.assertEqual(list(args[-1].iterdir()),[state])
+
+    def test_signed_install_rejects_aliased_ancestor_before_reservation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory); args=self.fixture(root)
+            child=args[-1]/'child';child.mkdir()
+            alias=root/'alias'
+            try: alias.symlink_to(args[-1],target_is_directory=True)
+            except (OSError, NotImplementedError): return
+            with self.assertRaises(ValueError): install(*args[:-1],alias/'child')
+            self.assertEqual(list(child.iterdir()),[])
 
     def test_failed_signed_extraction_reserves_sequence(self):
         with tempfile.TemporaryDirectory() as directory:
