@@ -1,0 +1,8 @@
+[package]
+name = "urn-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+urn-engine = { git = "https://github.com/gauravvvvvvvvvv/urn-engine.git", rev = "d0ca8006ff835aeef26c95d8d794f08f1241febf" }
