@@ -79,24 +79,23 @@ impl Snapshot {
     }
 }
 
-pub struct SessionStore {
+/// A single writer for bounded UTF-8 files. File content remains caller-owned:
+/// callers must validate existing data before writing anything.
+pub(crate) struct AtomicTextFile {
     path: PathBuf,
     _writer_lock: File,
-    last_saved: Option<Snapshot>,
 }
 
 fn sibling(path: &Path, suffix: &str) -> io::Result<PathBuf> {
     let mut name = path.file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "session path needs a filename"))?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "storage path needs a filename"))?
         .to_os_string();
     name.push(suffix);
     Ok(path.with_file_name(name))
 }
 
-impl SessionStore {
-    /// The caller explicitly chooses a trusted local path. Its parent must exist.
-    /// Do not truncate either the lock file or any existing session on open.
-    pub fn open(path: PathBuf) -> io::Result<Self> {
+impl AtomicTextFile {
+    pub(crate) fn open(path: PathBuf) -> io::Result<Self> {
         let lock_path = sibling(&path, ".urn-writer-lock")?;
         let writer_lock = OpenOptions::new()
             .read(true)
@@ -105,29 +104,25 @@ impl SessionStore {
             .truncate(false)
             .share_mode(0)
             .open(lock_path)?;
-        let last_saved = match File::open(&path) {
+        Ok(Self { path, _writer_lock: writer_lock })
+    }
+
+    pub(crate) fn read(&self, limit: usize) -> io::Result<Option<String>> {
+        match File::open(&self.path) {
             Ok(file) => {
                 let mut text = String::new();
-                file.take((MAX_BYTES + 1) as u64).read_to_string(&mut text)?;
-                Some(Snapshot::decode(&text)?)
+                file.take((limit + 1) as u64).read_to_string(&mut text)?;
+                if text.len() > limit {
+                    return Err(invalid("storage file exceeds size limit"));
+                }
+                Ok(Some(text))
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
-        Ok(Self { path, _writer_lock: writer_lock, last_saved })
-    }
-
-    pub fn initial(&self) -> Option<&Snapshot> {
-        self.last_saved.as_ref()
-    }
-
-    /// Save only changed snapshots. Stage in the same directory and replace
-    /// the destination only after the complete new file has been flushed.
-    pub fn save(&mut self, snapshot: &Snapshot) -> io::Result<()> {
-        if self.last_saved.as_ref() == Some(snapshot) {
-            return Ok(());
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
         }
-        let text = snapshot.encode()?;
+    }
+
+    pub(crate) fn replace(&self, text: &str) -> io::Result<()> {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?.as_nanos();
         let temporary = sibling(&self.path, &format!(".urn-tmp-{}-{nonce}", std::process::id()))?;
@@ -142,7 +137,32 @@ impl SessionStore {
         if result.is_err() {
             let _ = fs::remove_file(&temporary);
         }
-        result?;
+        result
+    }
+}
+
+pub struct SessionStore {
+    file: AtomicTextFile,
+    last_saved: Option<Snapshot>,
+}
+
+impl SessionStore {
+    pub fn open(path: PathBuf) -> io::Result<Self> {
+        let file = AtomicTextFile::open(path)?;
+        let last_saved = file.read(MAX_BYTES)?.map(|text| Snapshot::decode(&text)).transpose()?;
+        Ok(Self { file, last_saved })
+    }
+
+    pub fn initial(&self) -> Option<&Snapshot> {
+        self.last_saved.as_ref()
+    }
+
+    pub fn save(&mut self, snapshot: &Snapshot) -> io::Result<()> {
+        if self.last_saved.as_ref() == Some(snapshot) {
+            return Ok(());
+        }
+        let text = snapshot.encode()?;
+        self.file.replace(&text)?;
         self.last_saved = Some(snapshot.clone());
         Ok(())
     }
