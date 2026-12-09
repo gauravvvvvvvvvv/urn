@@ -25,6 +25,7 @@ use winit::window::{CursorIcon, Window, WindowId};
 
 use crate::browser_model::{navigation_target, shortcut, tab_label, RecentlyClosed};
 use crate::toolbar::{self, Toolbar};
+use crate::session_store::{MAX_TABS, SessionStore, Snapshot, persistable};
 
 pub enum HostEvent {
     Wake,
@@ -37,11 +38,16 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .nth(1)
         .map(|url| navigation_target(&url))
         .transpose()?;
+    // Persistence is explicitly opt-in and never enabled for a normal preview.
+    let session_store = std::env::var_os("URN_SESSION_FILE")
+        .map(|path| SessionStore::open(std::path::PathBuf::from(path)))
+        .transpose()?;
     let mut app = App {
         proxy: event_loop.create_proxy(),
         host: None,
         failure: None,
         start,
+        session_store,
     };
     event_loop.run_app(&mut app)?;
     if let Some(error) = app.failure {
@@ -55,12 +61,13 @@ struct App {
     host: Option<Host>,
     failure: Option<Box<dyn Error>>,
     start: Option<Url>,
+    session_store: Option<SessionStore>,
 }
 
 impl ApplicationHandler<HostEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.host.is_none() {
-            match Host::start(event_loop, self.proxy.clone(), self.start.take()) {
+            match Host::start(event_loop, self.proxy.clone(), self.start.take(), self.session_store.take()) {
                 Ok(host) => self.host = Some(host),
                 Err(error) => {
                     self.failure = Some(error);
@@ -92,6 +99,7 @@ impl ApplicationHandler<HostEvent> for App {
         if id == host.parent.id() {
             match event {
                 WindowEvent::CloseRequested => {
+                    host.persist_session();
                     self.host = None;
                     event_loop.exit();
                 }
@@ -115,6 +123,8 @@ struct Tab {
     forward: bool,
     status: &'static str,
     crashed: bool,
+    restore_pending: bool,
+    awaiting_initial_url: bool,
 }
 
 struct Host {
@@ -134,6 +144,7 @@ struct Host {
     composing: bool,
     wake_pending: Arc<AtomicBool>,
     consumed_shortcuts: HashSet<KeyCode>,
+    session_store: Option<SessionStore>,
 }
 
 impl Host {
@@ -141,6 +152,7 @@ impl Host {
         event_loop: &ActiveEventLoop,
         proxy: EventLoopProxy<HostEvent>,
         start: Option<Url>,
+        session_store: Option<SessionStore>,
     ) -> Result<Self, Box<dyn Error>> {
         let parent = event_loop.create_window(
             Window::default_attributes()
@@ -196,13 +208,28 @@ impl Host {
             composing: false,
             wake_pending,
             consumed_shortcuts: HashSet::new(),
+            session_store,
         };
-        let id = host.new_view()?;
-        if let Some(url) = start {
-            host.toolbar.set_address(url.as_str());
-            host.engine.navigate(id, &url)?;
-            host.focus_page()?;
+        let restored = host.session_store.as_ref().and_then(|store| store.initial().cloned());
+        if let Some(snapshot) = restored {
+            // Create hidden blank views first. Only the selected restored tab
+            // navigates immediately; others load when the user selects them.
+            for url in snapshot.tabs {
+                host.create_tab(Some(url))?;
+            }
+            host.switch_to(snapshot.active)?;
+            if let Some(url) = start {
+                let id = host.create_tab(Some(url))?;
+                debug_assert_eq!(id, host.views.last().expect("new view").id);
+                host.switch_to(host.views.len() - 1)?;
+            }
+        } else if let Some(url) = start {
+            host.create_tab(Some(url))?;
+            host.switch_to(0)?;
+        } else {
+            host.new_view()?;
         }
+        host.persist_session();
         Ok(host)
     }
 
@@ -248,22 +275,59 @@ impl Host {
         self.active.map(|index| self.views[index].id)
     }
 
-    fn new_view(&mut self) -> Result<ViewId, EngineError> {
+    fn create_tab(&mut self, target: Option<Url>) -> Result<ViewId, EngineError> {
+        if self.views.len() >= MAX_TABS {
+            return Err(EngineError::BackendFailed("preview tab limit reached"));
+        }
         let id = self.engine.create_view(self.viewport)?;
+        let restore_pending = target.as_ref().is_some_and(|url| url.as_str() != "about:blank");
+        let label = tab_label(None, target.as_ref());
         self.views.push(Tab {
             id,
             title: None,
-            url: None,
+            url: target,
             cursor: Cursor::default(),
             back: false,
             forward: false,
-            status: "Ready",
+            status: if restore_pending { "Waiting to restore" } else { "Ready" },
             crashed: false,
+            restore_pending,
+            awaiting_initial_url: restore_pending,
         });
         self.toolbar.add_view();
+        self.toolbar.set_view_label(self.views.len() - 1, &label);
+        Ok(id)
+    }
+
+    fn new_view(&mut self) -> Result<ViewId, EngineError> {
+        let id = self.create_tab(None)?;
         self.switch_to(self.views.len() - 1)?;
         self.toolbar.focus_address();
         Ok(id)
+    }
+
+    fn persist_session(&mut self) {
+        if self.session_store.is_none() || self.views.is_empty() {
+            return;
+        }
+        let Some(active) = self.active else { return };
+        let blank = Url::parse("about:blank").expect("static URL");
+        let snapshot = Snapshot {
+            active,
+            tabs: self.views.iter().map(|tab|
+                tab.url.as_ref().filter(|url| persistable(url)).cloned()
+                    .unwrap_or_else(|| blank.clone())
+            ).collect(),
+        };
+        if let Some(store) = self.session_store.as_mut()
+            && let Err(error) = store.save(&snapshot)
+        {
+            // Preserve the last good file; do not keep blocking the UI on
+            // failed writes during every engine wake event.
+            eprintln!("Session save failed: {error}");
+            self.toolbar.status("Session save failed; persistence disabled");
+            self.session_store = None;
+        }
     }
 
     fn close_active(&mut self) -> Result<(), EngineError> {
@@ -311,6 +375,8 @@ impl Host {
             forward: false,
             status: "Recovering page",
             crashed: false,
+            restore_pending: false,
+            awaiting_initial_url: target.as_str() != "about:blank",
         };
         self.composing = false;
         self.consumed_shortcuts.clear();
@@ -331,9 +397,16 @@ impl Host {
     }
 
     fn switch_to(&mut self, index: usize) -> Result<(), EngineError> {
-        let tab = &self.views[index];
-        let id = tab.id;
+        let id = self.views[index].id;
+        if self.views[index].restore_pending {
+            let target = self.views[index].url.clone()
+                .ok_or(EngineError::BackendFailed("restoring tab URL"))?;
+            self.engine.navigate(id, &target)?;
+            self.views[index].restore_pending = false;
+            self.views[index].status = "Restoring";
+        }
         self.engine.show(Some(id))?;
+        let tab = &self.views[index];
         set_cursor(&self.page, tab.cursor);
         self.toolbar.select_view(index);
         self.toolbar
@@ -425,12 +498,17 @@ impl Host {
                     self.recover_active(&url)?;
                 } else {
                     self.engine.navigate(id, &url)?;
+                    if let Some(index) = self.active {
+                        self.views[index].restore_pending = false;
+                        self.views[index].awaiting_initial_url = false;
+                    }
                 }
                 self.toolbar.set_address(url.as_str());
                 self.focus_page()?;
             }
             _ => {}
         }
+        self.persist_session();
         Ok(())
     }
 
@@ -452,11 +530,17 @@ impl Host {
                             }
                         }
                         ViewEvent::UrlChanged(url) => {
-                            if active && !self.toolbar.address_has_focus() {
-                                self.toolbar.set_address(url.as_str());
-                            }
                             if let Some(index) = self.views.iter().position(|tab| tab.id == id) {
                                 let tab = &mut self.views[index];
+                                // The new WebView emits its initial about:blank before
+                                // the requested URL. Do not erase an unvisited restored tab.
+                                if tab.restore_pending || (tab.awaiting_initial_url && url.as_str() == "about:blank") {
+                                    continue;
+                                }
+                                tab.awaiting_initial_url = false;
+                                if active && !self.toolbar.address_has_focus() {
+                                    self.toolbar.set_address(url.as_str());
+                                }
                                 tab.url = Some(url);
                                 self.toolbar.set_view_label(index, &tab_label(tab.title.as_deref(), tab.url.as_ref()));
                             }
@@ -504,6 +588,7 @@ impl Host {
                             if let Some(tab) = self.views.iter_mut().find(|tab| tab.id == id) {
                                 tab.status = "Page process failed — reload to retry";
                                 tab.crashed = true;
+                                tab.restore_pending = false;
                             }
                             if active {
                                 self.toolbar.status("Page process failed — reload to retry");
@@ -520,6 +605,7 @@ impl Host {
                 }
             }
         }
+        self.persist_session();
     }
 
     fn page_event(&mut self, event: WindowEvent) -> Result<(), EngineError> {
