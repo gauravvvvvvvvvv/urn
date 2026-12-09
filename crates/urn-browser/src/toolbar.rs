@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use std::io;
+use std::collections::BTreeMap;
 use std::ptr::null_mut;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -14,7 +15,7 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWi
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CB_ADDSTRING, CB_DELETESTRING, CB_RESETCONTENT, CB_GETCURSEL, CB_INSERTSTRING, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, GetDlgCtrlID,
     CreateWindowExW, ES_AUTOHSCROLL, GetWindowTextW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
-    SetWindowPos, SetWindowTextW, WM_COMMAND, WM_KEYDOWN, WM_SYSKEYDOWN, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP,
+    SetWindowPos, SetWindowTextW, ShowWindow, DestroyWindow, SW_HIDE, SW_SHOWNA, WM_COMMAND, WM_KEYDOWN, WM_SYSKEYDOWN, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP,
     WS_VISIBLE,
 };
 use windows_sys::core::{PCWSTR, w};
@@ -41,6 +42,11 @@ pub const TOGGLE_BOOKMARK: u16 = 15;
 pub const BOOKMARKS: u16 = 16;
 pub const HISTORY: u16 = 17;
 pub const CLEAR_HISTORY: u16 = 18;
+pub const WORKSPACE: u16 = 22;
+pub const MOVE_WORKSPACE: u16 = 23;
+pub const PIN_TAB: u16 = 24;
+pub const DUPLICATE_TAB: u16 = 25;
+pub const RECORD_HISTORY: u16 = 26;
 
 pub fn hwnd(window: &Window) -> io::Result<HWND> {
     match window.window_handle().map(|handle| handle.as_raw()) {
@@ -130,8 +136,9 @@ unsafe extern "system" fn on_message(
             let id = wparam as u16;
             let notification = (wparam >> 16) as u32;
             match id {
-                BACK..=CLOSE_VIEW | REOPEN_VIEW | TOGGLE_BOOKMARK | CLEAR_HISTORY if notification == 0 => Some(id),
-                VIEWS | BOOKMARKS | HISTORY if notification == CBN_SELCHANGE => Some(id),
+                BACK..=CLOSE_VIEW | REOPEN_VIEW | TOGGLE_BOOKMARK | CLEAR_HISTORY | MOVE_WORKSPACE | PIN_TAB | DUPLICATE_TAB | RECORD_HISTORY if notification == 0 => Some(id),
+                VIEWS | BOOKMARKS | HISTORY | WORKSPACE if notification == CBN_SELCHANGE => Some(id),
+                crate::workspace::FIRST_TAB_COMMAND..=crate::workspace::LAST_TAB_COMMAND if notification == 0 => Some(id),
                 _ => None,
             }
         }
@@ -158,6 +165,14 @@ pub struct Toolbar {
     bookmarks: HWND,
     history: HWND,
     clear_history: HWND,
+    workspace: HWND,
+    move_workspace: HWND,
+    pin_tab: HWND,
+    duplicate_tab: HWND,
+    record_history: HWND,
+    parent: HWND,
+    proxy: EventLoopProxy<HostEvent>,
+    strip: BTreeMap<u16, (HWND, Subclass)>,
 }
 
 impl Toolbar {
@@ -205,10 +220,20 @@ impl Toolbar {
         let bookmarks = control(parent, BOOKMARKS, w!("COMBOBOX"), w!(""), CBS_DROPDOWNLIST as u32, 0)?;
         let history = control(parent, HISTORY, w!("COMBOBOX"), w!(""), CBS_DROPDOWNLIST as u32, 0)?;
         let clear_history = control(parent, CLEAR_HISTORY, w!("BUTTON"), w!("Clear history"), 0, 0)?;
+        let workspace = control(parent, WORKSPACE, w!("COMBOBOX"), w!(""), CBS_DROPDOWNLIST as u32, 0)?;
+        for label in crate::workspace::WORKSPACES {
+            let text = wide(label);
+            unsafe { SendMessageW(workspace, CB_ADDSTRING, 0, text.as_ptr() as LPARAM) };
+        }
+        unsafe { SendMessageW(workspace, CB_SETCURSEL, 0, 0) };
+        let move_workspace = control(parent, MOVE_WORKSPACE, w!("BUTTON"), w!("Move tab"), 0, 0)?;
+        let pin_tab = control(parent, PIN_TAB, w!("BUTTON"), w!("Pin"), 0, 0)?;
+        let duplicate_tab = control(parent, DUPLICATE_TAB, w!("BUTTON"), w!("Duplicate"), 0, 0)?;
+        let record_history = control(parent, RECORD_HISTORY, w!("BUTTON"), w!("History: on"), 0, 0)?;
         let parent_subclass = Subclass::install(parent, proxy.clone())?;
         let mut control_subclasses = Vec::new();
         for window in std::iter::once(address).chain(std::iter::once(views))
-            .chain([bookmark, bookmarks, history, clear_history])
+            .chain([bookmark, bookmarks, history, clear_history, workspace, move_workspace, pin_tab, duplicate_tab, record_history])
             .chain(buttons.iter().map(|(window, _)| *window)) {
             control_subclasses.push(Subclass::install(window, proxy.clone())?);
         }
@@ -223,6 +248,8 @@ impl Toolbar {
             bookmarks,
             history,
             clear_history,
+            workspace, move_workspace, pin_tab, duplicate_tab, record_history,
+            parent, proxy, strip: BTreeMap::new(),
         })
     }
 
@@ -258,8 +285,63 @@ impl Toolbar {
         let hx = bx + first + gap;
         move_window(self.history, hx, y, available - first, scaled(220));
         move_window(self.clear_history, width - edge - clear_width, y, clear_width, row_height);
-        move_window(self.status, edge, scaled(101), (width - 2 * edge).max(1), scaled(19));
-        scaled(125)
+        let mut x = edge;
+        for (window, logical_width) in [(self.workspace, 125), (self.move_workspace, 95),
+            (self.pin_tab, 65), (self.duplicate_tab, 90), (self.record_history, 115)] {
+            let h = if window == self.workspace { scaled(220) } else { row_height };
+            move_window(window, x, scaled(101), scaled(logical_width), h);
+            x += scaled(logical_width) + gap;
+        }
+        move_window(self.status, edge, scaled(165), (width - 2 * edge).max(1), scaled(19));
+        scaled(189)
+    }
+
+    pub fn add_tab_button(&mut self, command: u16) -> io::Result<()> {
+        if self.strip.contains_key(&command) { return Err(io::Error::other("Duplicate tab command")); }
+        let window = control(self.parent, command, w!("BUTTON"), w!("New tab"), 0, 0)?;
+        unsafe { ShowWindow(window, SW_HIDE) };
+        match Subclass::install(window, self.proxy.clone()) {
+            Ok(subclass) => { self.strip.insert(command, (window, subclass)); Ok(()) }
+            Err(error) => { unsafe { DestroyWindow(window) }; Err(error) }
+        }
+    }
+
+    pub fn remove_tab_button(&mut self, command: u16) {
+        if let Some((window, subclass)) = self.strip.remove(&command) {
+            drop(subclass);
+            unsafe { DestroyWindow(window) };
+        }
+    }
+
+    pub fn strip_layout(&self, width: i32, scale: f64, tabs: &[(u16, String)]) {
+        let scaled = |v| (f64::from(v) * scale).round() as i32;
+        for (id, (window, _)) in &self.strip {
+            if !tabs.iter().any(|(candidate, _)| candidate == id) {
+                unsafe { ShowWindow(*window, SW_HIDE) };
+            }
+        }
+        let edge = scaled(5);
+        let gap = scaled(4);
+        let count = tabs.len().max(1) as i32;
+        let item_width = ((width - 2 * edge - gap * (count - 1)) / count).max(1).min(scaled(220));
+        for (index, (id, label)) in tabs.iter().enumerate() {
+            if let Some((window, _)) = self.strip.get(id) {
+                set_text(*window, label);
+                move_window(*window, edge + index as i32 * (item_width + gap), scaled(133), item_width, scaled(28));
+                unsafe { ShowWindow(*window, SW_SHOWNA) };
+            }
+        }
+    }
+
+    pub fn workspace_selection(&self) -> Option<usize> {
+        usize::try_from(unsafe { SendMessageW(self.workspace, CB_GETCURSEL, 0, 0) }).ok()
+            .filter(|index| *index < crate::workspace::WORKSPACES.len())
+    }
+
+    pub fn workspace_state(&self, workspace: usize, pinned: bool, record_history: bool) {
+        unsafe { SendMessageW(self.workspace, CB_SETCURSEL, workspace, 0) };
+        set_text(self.pin_tab, if pinned { "Unpin" } else { "Pin" });
+        set_text(self.record_history, if record_history { "History: on" } else { "History: off" });
     }
 
     pub fn set_bookmarked(&self, bookmarked: bool) {
