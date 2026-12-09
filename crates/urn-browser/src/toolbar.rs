@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use std::io;
+use std::ptr::null_mut;
+
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_SHIFT, VK_MENU,
+    VK_RETURN, VK_TAB, VK_F5, VK_LEFT, VK_RIGHT,
+};
+use windows_sys::Win32::UI::Controls::EM_SETSEL;
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CB_ADDSTRING, CB_DELETESTRING, CB_GETCURSEL, CB_INSERTSTRING, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, GetDlgCtrlID,
+    CreateWindowExW, ES_AUTOHSCROLL, GetWindowTextW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
+    SetWindowPos, SetWindowTextW, WM_COMMAND, WM_KEYDOWN, WM_SYSKEYDOWN, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP,
+    WS_VISIBLE,
+};
+use windows_sys::core::{PCWSTR, w};
+use winit::event_loop::EventLoopProxy;
+use winit::window::Window;
+
+use crate::windows::HostEvent;
+
+pub const BACK: u16 = 1;
+pub const FORWARD: u16 = 2;
+pub const RELOAD: u16 = 3;
+pub const STOP: u16 = 4;
+pub const GO: u16 = 5;
+pub const NEW_VIEW: u16 = 6;
+pub const CLOSE_VIEW: u16 = 7;
+pub const VIEWS: u16 = 8;
+const ADDRESS: u16 = 9;
+const STATUS: u16 = 10;
+pub const FOCUS_ADDRESS: u16 = 11;
+pub const NEXT_VIEW: u16 = 12;
+pub const PREVIOUS_VIEW: u16 = 13;
+
+pub fn hwnd(window: &Window) -> io::Result<HWND> {
+    match window.window_handle().map(|handle| handle.as_raw()) {
+        Ok(RawWindowHandle::Win32(handle)) => Ok(handle.hwnd.get() as HWND),
+        _ => Err(io::Error::other("Win32 window handle is unavailable")),
+    }
+}
+
+pub fn move_window(window: HWND, x: i32, y: i32, width: i32, height: i32) {
+    // SAFETY: Callers hold the live window or its parent on this thread.
+    unsafe {
+        SetWindowPos(
+            window,
+            null_mut(),
+            x,
+            y,
+            width,
+            height,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        )
+    };
+}
+
+struct Subclass {
+    window: HWND,
+    _proxy: Box<EventLoopProxy<HostEvent>>,
+}
+
+impl Subclass {
+    fn install(window: HWND, proxy: EventLoopProxy<HostEvent>) -> io::Result<Self> {
+        let proxy = Box::new(proxy);
+        // SAFETY: The window is on this thread and the box stays live until Drop removes the subclass.
+        let result =
+            unsafe { SetWindowSubclass(window, Some(on_message), 1, &*proxy as *const _ as usize) };
+        if result == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            window,
+            _proxy: proxy,
+        })
+    }
+}
+
+impl Drop for Subclass {
+    fn drop(&mut self) {
+        // SAFETY: Removal occurs on the registering thread before dropping the proxy.
+        unsafe { RemoveWindowSubclass(self.window, Some(on_message), 1) };
+    }
+}
+
+unsafe extern "system" fn on_message(
+    window: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    reference: usize,
+) -> LRESULT {
+    let action = match msg {
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let key = match wparam as u16 {
+                0x4c => "L", 0x44 => "D", 0x54 => "T", 0x57 => "W", 0x52 => "R",
+                VK_TAB => "Tab", VK_F5 => "F5", VK_LEFT => "Left", VK_RIGHT => "Right",
+                _ => "",
+            };
+            // SAFETY: These query the registering UI thread's keyboard state.
+            let (ctrl, shift, alt, address) = unsafe {
+                (GetKeyState(i32::from(VK_CONTROL)) < 0,
+                 GetKeyState(i32::from(VK_SHIFT)) < 0,
+                 GetKeyState(i32::from(VK_MENU)) < 0,
+                 GetDlgCtrlID(window) == i32::from(ADDRESS))
+            };
+            if address && wparam == usize::from(VK_RETURN) && !ctrl && !alt {
+                Some(GO)
+            } else {
+                let action = crate::browser_model::shortcut(key, ctrl, shift, alt);
+                // Bit 30 is the previous key state; do not repeat destructive
+                // tab commands while the key is held.
+                if action.is_some() && (lparam & (1 << 30)) != 0 {
+                    return 0;
+                }
+                action
+            }
+        },
+        WM_COMMAND if lparam != 0 => {
+            let id = wparam as u16;
+            let notification = (wparam >> 16) as u32;
+            match id {
+                BACK..=CLOSE_VIEW if notification == 0 => Some(id),
+                VIEWS if notification == CBN_SELCHANGE => Some(VIEWS),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    if let Some(action) = action {
+        // SAFETY: The proxy is owned by the live subclass.
+        let proxy = unsafe { &*(reference as *const EventLoopProxy<HostEvent>) };
+        let _ = proxy.send_event(HostEvent::Command(action));
+        return 0;
+    }
+    // SAFETY: Forward the original message in the active subclass chain.
+    unsafe { DefSubclassProc(window, msg, wparam, lparam) }
+}
+
+pub struct Toolbar {
+    _parent_subclass: Subclass,
+    _control_subclasses: Vec<Subclass>,
+    buttons: [(HWND, i32); 7],
+    address: HWND,
+    views: HWND,
+    status: HWND,
+}
+
+impl Toolbar {
+    pub fn new(parent: HWND, proxy: EventLoopProxy<HostEvent>) -> io::Result<Self> {
+        let buttons = [
+            (control(parent, BACK, w!("BUTTON"), w!("Back"), 0, 0)?, 55),
+            (
+                control(parent, FORWARD, w!("BUTTON"), w!("Forward"), 0, 0)?,
+                68,
+            ),
+            (
+                control(parent, RELOAD, w!("BUTTON"), w!("Reload"), 0, 0)?,
+                62,
+            ),
+            (control(parent, STOP, w!("BUTTON"), w!("Stop"), 0, 0)?, 50),
+            (control(parent, GO, w!("BUTTON"), w!("Go"), 0, 0)?, 45),
+            (
+                control(parent, NEW_VIEW, w!("BUTTON"), w!("New tab"), 0, 0)?,
+                83,
+            ),
+            (
+                control(parent, CLOSE_VIEW, w!("BUTTON"), w!("Close tab"), 0, 0)?,
+                95,
+            ),
+        ];
+        let address = control(
+            parent,
+            ADDRESS,
+            w!("EDIT"),
+            w!("about:blank"),
+            ES_AUTOHSCROLL as u32,
+            WS_EX_CLIENTEDGE,
+        )?;
+        let views = control(
+            parent,
+            VIEWS,
+            w!("COMBOBOX"),
+            w!(""),
+            CBS_DROPDOWNLIST as u32,
+            0,
+        )?;
+        let status = control(parent, STATUS, w!("STATIC"), w!("Ready"), 0, 0)?;
+        let parent_subclass = Subclass::install(parent, proxy.clone())?;
+        let mut control_subclasses = Vec::new();
+        for window in std::iter::once(address).chain(std::iter::once(views))
+            .chain(buttons.iter().map(|(window, _)| *window)) {
+            control_subclasses.push(Subclass::install(window, proxy.clone())?);
+        }
+        Ok(Self {
+            _parent_subclass: parent_subclass,
+            _control_subclasses: control_subclasses,
+            buttons,
+            address,
+            views,
+            status,
+        })
+    }
+
+    pub fn layout(&self, width: i32, scale: f64) -> i32 {
+        let scaled = |v| (f64::from(v) * scale).round() as i32;
+        let mut x = scaled(5);
+        for (button, width) in &self.buttons {
+            move_window(*button, x, scaled(5), scaled(*width), scaled(27));
+            x += scaled(*width + 4);
+        }
+        move_window(
+            self.views,
+            x,
+            scaled(5),
+            (width - x - scaled(5)).max(scaled(60)),
+            scaled(220),
+        );
+        move_window(
+            self.address,
+            scaled(5),
+            scaled(37),
+            (width - scaled(10)).max(1),
+            scaled(27),
+        );
+        move_window(
+            self.status,
+            scaled(5),
+            scaled(68),
+            (width - scaled(10)).max(1),
+            scaled(19),
+        );
+        scaled(92)
+    }
+
+    pub fn address(&self) -> String {
+        let mut buffer = vec![0; 16_385];
+        // SAFETY: Writable buffer remains live and capacity matches the explicit Win32 limit.
+        let len = unsafe { GetWindowTextW(self.address, buffer.as_mut_ptr(), buffer.len() as i32) };
+        String::from_utf16_lossy(&buffer[..len.max(0) as usize])
+    }
+
+    pub fn address_has_focus(&self) -> bool {
+        // SAFETY: The edit control belongs to this UI thread.
+        unsafe { GetFocus() == self.address }
+    }
+
+    pub fn focus_address(&self) {
+        // SAFETY: The edit control remains live on this UI thread.
+        unsafe {
+            SetFocus(self.address);
+            SendMessageW(self.address, EM_SETSEL, 0, -1);
+        }
+    }
+
+    pub fn set_history(&self, back: bool, forward: bool) {
+        // SAFETY: Both controls belong to the live toolbar.
+        unsafe {
+            EnableWindow(self.buttons[0].0, i32::from(back));
+            EnableWindow(self.buttons[1].0, i32::from(forward));
+        }
+    }
+
+    pub fn set_address(&self, address: &str) {
+        set_text(self.address, address);
+    }
+
+    pub fn status(&self, status: &str) {
+        set_text(self.status, status);
+    }
+
+    pub fn enable_stop(&self, enabled: bool) {
+        // SAFETY: The toolbar's Stop button is a live child on this thread.
+        unsafe { EnableWindow(self.buttons[3].0, i32::from(enabled)) };
+    }
+
+    pub fn add_view(&self) {
+        let label = wide("New tab");
+        // SAFETY: Pointer remains valid through the synchronous native message.
+        unsafe { SendMessageW(self.views, CB_ADDSTRING, 0, label.as_ptr() as LPARAM) };
+    }
+
+    pub fn set_view_label(&self, index: usize, text: &str) {
+        let label = wide(text);
+        let selected = self.selected_view();
+        // SAFETY: The combo box owns the copied string; the pointer remains live.
+        unsafe {
+            SendMessageW(self.views, CB_DELETESTRING, index, 0);
+            SendMessageW(self.views, CB_INSERTSTRING, index, label.as_ptr() as LPARAM);
+            if let Some(selected) = selected {
+                SendMessageW(self.views, CB_SETCURSEL, selected, 0);
+            }
+        }
+    }
+
+    pub fn remove_view(&self, index: usize) {
+        // SAFETY: The combo box is a live child on this thread.
+        unsafe { SendMessageW(self.views, CB_DELETESTRING, index, 0) };
+    }
+
+    pub fn select_view(&self, index: usize) {
+        // SAFETY: The combo box is a live child on this thread.
+        unsafe { SendMessageW(self.views, CB_SETCURSEL, index, 0) };
+    }
+
+    pub fn selected_view(&self) -> Option<usize> {
+        // SAFETY: The combo box is a live child on this thread.
+        let index = unsafe { SendMessageW(self.views, CB_GETCURSEL, 0, 0) };
+        usize::try_from(index).ok()
+    }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(Some(0)).collect()
+}
+
+fn set_text(window: HWND, text: &str) {
+    let text = wide(text);
+    // SAFETY: The string is terminated and the window has a live parent.
+    unsafe { SetWindowTextW(window, text.as_ptr()) };
+}
+
+fn control(
+    parent: HWND,
+    id: u16,
+    class: PCWSTR,
+    title: PCWSTR,
+    style: u32,
+    ex_style: u32,
+) -> io::Result<HWND> {
+    // SAFETY: The parent is live and the class and title are static UTF-16 strings.
+    let window = unsafe {
+        CreateWindowExW(
+            ex_style,
+            class,
+            title,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | style,
+            0,
+            0,
+            1,
+            1,
+            parent,
+            usize::from(id) as _,
+            null_mut(),
+            std::ptr::null(),
+        )
+    };
+    if window.is_null() {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(window)
+    }
+}
