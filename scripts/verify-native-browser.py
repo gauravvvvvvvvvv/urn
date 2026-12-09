@@ -31,6 +31,12 @@ def native_smoke(exe, evidence, response_metadata=False):
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     user.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
     user.EnumWindows.restype = wintypes.BOOL
+    user.EnumChildWindows.argtypes = [wintypes.HWND, callback_type, wintypes.LPARAM]
+    user.EnumChildWindows.restype = wintypes.BOOL
+    user.GetParent.argtypes = [wintypes.HWND]
+    user.GetParent.restype = wintypes.HWND
+    user.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user.GetWindowRect.restype = wintypes.BOOL
     user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     user.GetWindowThreadProcessId.restype = wintypes.DWORD
     user.GetDlgItem.argtypes = [wintypes.HWND, ctypes.c_int]
@@ -120,6 +126,27 @@ def native_smoke(exe, evidence, response_metadata=False):
         hwnd=user.GetDlgItem(parent,cid)
         require(hwnd, f"Missing native control {cid}")
         return hwnd
+    def rect(hwnd):
+        box = wintypes.RECT()
+        require(user.GetWindowRect(hwnd, ctypes.byref(box)), "Cannot read native geometry")
+        return box.left, box.top, box.right, box.bottom
+    def split_windows():
+        gutter = rect(control(41))
+        left, right = [], []
+        @callback_type
+        def visit(hwnd, _):
+            if user.GetParent(hwnd) != parent or not user.IsWindowVisible(hwnd):
+                return True
+            a,b,c,d = rect(hwnd)
+            if (b,d) != (gutter[1],gutter[3]) or c-a < 100:
+                return True
+            if c == gutter[0]:
+                left.append(hwnd)
+            elif a == gutter[2]:
+                right.append(hwnd)
+            return True
+        user.EnumChildWindows(parent,visit,0)
+        return (left[0],right[0]) if len(left)==len(right)==1 else None
     def text_of(hwnd):
         buf=ctypes.create_unicode_buffer(16385)
         send(hwnd,WM_GETTEXT,len(buf),ctypes.addressof(buf))
@@ -302,6 +329,27 @@ def native_smoke(exe, evidence, response_metadata=False):
             require("URN Native B" in title(parent), "Right navigation changed primary page")
             require(text_of(control(9)) == base+"/b", "Right navigation changed primary address")
             require(send(control(8), CB_GETCOUNT) == 3, "Right pane modified tab membership")
+            # Use an asymmetric layout so widths must also exchange, not just x.
+            command(38)
+            command(38)
+            first = wait_for("two distinct live pane windows", split_windows)
+            before = tuple(rect(hwnd) for hwnd in first)
+            require(before[0][2]-before[0][0] < before[1][2]-before[1][0], "Expected asymmetric split")
+            with counter_lock:
+                requests = dict(counts)
+            command(42)
+            wait_for("same native windows on opposite sides", lambda: split_windows() == first[::-1]
+                and tuple(rect(hwnd) for hwnd in first) == before[::-1])
+            require(text_of(control(9)) == base+"/b" and text_of(control(31)) == base+"/a",
+                    "Swap changed role-bound addresses")
+            require(send(control(8),CB_GETCOUNT)==3,"Swap changed tab membership")
+            command(42)
+            wait_for("same windows restored to original sides", lambda: split_windows()==first
+                and tuple(rect(hwnd) for hwnd in first)==before)
+            time.sleep(.5)
+            with counter_lock:
+                require(counts == requests, "Swapping live panes unexpectedly requested a document")
+            passed("native_live_pane_swap_without_refetch")
             command(29)
             wait_for("split closed", lambda: not user.IsWindowVisible(control(31))
                 and text_of(control(29)) == "Split")
