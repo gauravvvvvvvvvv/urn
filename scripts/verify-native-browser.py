@@ -332,7 +332,15 @@ def native_smoke(exe, evidence, response_metadata=False):
             # Use an asymmetric layout so widths must also exchange, not just x.
             command(38)
             command(38)
-            first = wait_for("two distinct live pane windows", split_windows)
+            def asymmetric_windows():
+                pair = split_windows()
+                if not pair:
+                    return None
+                left, right = (rect(hwnd) for hwnd in pair)
+                lw, rw = left[2]-left[0], right[2]-right[0]
+                # Wait for both queued five-point resize commands (40/60).
+                return pair if abs(lw/(lw+rw)-0.4) < .015 else None
+            first = wait_for("two asymmetric live pane windows", asymmetric_windows)
             before = tuple(rect(hwnd) for hwnd in first)
             require(before[0][2]-before[0][0] < before[1][2]-before[1][0], "Expected asymmetric split")
             with counter_lock:
