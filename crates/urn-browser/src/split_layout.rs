@@ -15,10 +15,27 @@ pub fn pane_widths_ratio(width: u32, gutter: u32, left_percent: u32) -> Option<(
     Some((left, usable - left))
 }
 
+/// Convert a parent-client physical x coordinate to the nearest allowed ratio.
+pub fn ratio_at(width: u32, gutter: u32, x: i32) -> Option<u32> {
+    let usable = width.checked_sub(gutter)?;
+    if usable < 2 { return None; }
+    let center = i64::from(x) - i64::from(gutter / 2);
+    let scaled = (center.max(0) as u64 * 100 + u64::from(usable / 2)) / u64::from(usable);
+    Some(scaled.clamp(25, 75) as u32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn drag_coordinate_is_bounded_and_dpi_independent() {
+        assert_eq!(ratio_at(1006,6,503), Some(50));
+        assert_eq!(ratio_at(2012,12,1006), Some(50));
+        assert_eq!(ratio_at(1006,6,-100), Some(25));
+        assert_eq!(ratio_at(1006,6,i32::MAX), Some(75));
+        assert_eq!(ratio_at(6,6,0), None);
+    }
     #[test]
     fn asymmetric_widths_and_overflow() {
         assert_eq!(pane_widths_ratio(1006, 6, 25), Some((250,750)));
