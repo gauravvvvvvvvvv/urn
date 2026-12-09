@@ -7,6 +7,8 @@ mod download_sink;
 mod download_receiver;
 #[cfg(all(windows, feature = "original-fetch-consumer"))]
 mod original_fetch_consumer;
+#[cfg(all(windows, feature = "original-fetch-consumer"))]
+mod download_consent;
 
 #[cfg(any(windows, test))]
 mod workspace;
