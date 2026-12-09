@@ -17,20 +17,51 @@ spec=importlib.util.spec_from_file_location('pack_preview',Path(__file__).with_n
 pack_preview=importlib.util.module_from_spec(spec);spec.loader.exec_module(pack_preview)
 
 
+MAX_ARCHIVE = 8 * 1024**3 + 16 * 1024**2
+
+
+def strict_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate manifest field: ' + key)
+        result[key] = value
+    return result
+
+
+def verified_copy(source, snapshot, expected, limit=MAX_ARCHIVE):
+    # Copy and hash the exact bytes that will be consumed, into a private
+    # temporary file. Reading the original descriptor twice does not prevent
+    # another process from modifying the archive between verification/use.
+    h = hashlib.sha256()
+    count = 0
+    while block := source.read(1024 * 1024):
+        count += len(block)
+        if count > limit:
+            raise ValueError('archive exceeds snapshot limit')
+        h.update(block)
+        snapshot.write(block)
+    if h.hexdigest() != expected:
+        raise ValueError('ZIP checksum mismatch')
+    snapshot.seek(0)
+
+
 def install(archive_path,root,expected):
     if not re.fullmatch('[a-f0-9]{64}',expected):raise ValueError('expected lowercase SHA-256')
+    if root.is_symlink() or getattr(root.lstat(), 'st_file_attributes', 0) & 0x400:
+        raise ValueError('install root must not be a reparse point')
     root=root.resolve(strict=True)
     if not root.is_dir():raise ValueError('install root must be an existing directory')
-    with archive_path.open('rb') as file:
-        if hashlib.file_digest(file,'sha256').hexdigest()!=expected:raise ValueError('ZIP checksum mismatch')
-        file.seek(0)
-        with zipfile.ZipFile(file) as archive:
+    if not pack_preview.regular(archive_path):raise ValueError('archive must be a regular file')
+    with archive_path.open('rb') as source, tempfile.TemporaryFile(mode='w+b', dir=root) as snapshot:
+        verified_copy(source, snapshot, expected)
+        with zipfile.ZipFile(snapshot) as archive:
             infos=archive.infolist();names=[i.filename for i in infos]
             if len(infos)>257 or len(set(n.lower() for n in names))!=len(names) or any(not pack_preview.safe_name(n) for n in names):raise ValueError('unsafe archive entries')
             if any(i.is_dir() or stat.S_ISLNK(i.external_attr>>16) or i.file_size>4*1024**3 for i in infos) or sum(i.file_size for i in infos)>8*1024**3:raise ValueError('unsupported archive entry or size')
             info=archive.getinfo('manifest.json')
             if info.file_size>1024*1024:raise ValueError('manifest too large')
-            manifest=json.loads(archive.read(info));hashes=manifest.get('sha256')
+            manifest=json.loads(archive.read(info), object_pairs_hook=strict_object);hashes=manifest.get('sha256')
             if manifest.get('scope')!='local development only' or not isinstance(hashes,dict) or not pack_preview.REQUIRED<=set(hashes) or set(names)!=set(hashes)|{'manifest.json'}:raise ValueError('not an exact local-preview package')
             destination=root/('URN-Preview-'+expected[:20]);destination.mkdir()
             try:
@@ -57,6 +88,30 @@ class Tests(unittest.TestCase):
             with self.assertRaises(FileExistsError):install(archive,target,h)
             with self.assertRaises(ValueError):install(archive,target,'0'*64)
             self.assertEqual(list(target.iterdir()),[destination])
+
+    def test_snapshot_isolated_from_later_source_mutation_and_bounded(self):
+        import io
+        source = io.BytesIO(b'original')
+        snapshot = io.BytesIO()
+        verified_copy(source, snapshot, hashlib.sha256(b'original').hexdigest())
+        source.seek(0); source.write(b'modified')
+        self.assertEqual(snapshot.read(), b'original')
+        with self.assertRaises(ValueError):
+            verified_copy(io.BytesIO(b'oversize'), io.BytesIO(), '0'*64, limit=4)
+
+    def test_reject_duplicate_manifest_and_symlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);stage=pack_preview.Tests().fixture(root);archive=root/'duplicate.zip'
+            manifest=stage/'manifest.json'
+            manifest.write_text(manifest.read_text().replace('"scope":', '"scope":"local development only","scope":', 1))
+            h=pack_preview.pack(stage,archive);target=root/'installed';target.mkdir()
+            with self.assertRaises(ValueError):install(archive,target,h)
+            self.assertFalse(list(target.iterdir()))
+            try:
+                link=root/'link';link.symlink_to(archive)
+            except (OSError, NotImplementedError):
+                return
+            with self.assertRaises(ValueError):install(link,target,h)
 
     def test_reject_traversal_without_installing(self):
         with tempfile.TemporaryDirectory() as directory:
