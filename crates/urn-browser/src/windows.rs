@@ -982,6 +982,9 @@ impl Host {
                 self.toolbar.set_console_visible(self.console_visible);
                 if !self.console_visible {
                     self.engine.observe_requests(false)?;
+                    #[cfg(feature = "response-metadata")]
+                    self.engine.observe_responses(false)?;
+                    self.response_log.clear();
                     self.network_recording = false;
                     self.toolbar.set_network_recording(false);
                     for tab in &mut self.views { tab.console.clear(); }
@@ -1224,6 +1227,25 @@ impl Host {
             self.flush_library();
         } else {
             self.update_bookmark_state();
+        }
+        #[cfg(feature = "response-metadata")]
+        if self.network_recording && !self.temporary {
+            match self.engine.drain_response_metadata() {
+                Ok((records, dropped)) => {
+                    if dropped != 0 {
+                        self.response_log.push(&format!("[response] {dropped} older completion records dropped"));
+                        self.console_dirty = true;
+                    }
+                    for record in records {
+                        let status = if record.status == 0 { "network error".to_owned() } else { record.status.to_string() };
+                        let size = record.decoded_bytes.map(|n| format!("{n} decoded bytes")).unwrap_or_else(|| "size unknown".to_owned());
+                        self.response_log.push(&format!("[response] {} {} — {} — {}", status, record.origin, size,
+                            if record.completed { "complete" } else { "incomplete" }));
+                        self.console_dirty = true;
+                    }
+                }
+                Err(error) => self.toolbar.status(&error.to_string()),
+            }
         }
         self.refresh_strip();
         self.refresh_console();
