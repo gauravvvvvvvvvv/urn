@@ -138,6 +138,54 @@ pub(crate) fn approve_and_start(
     }
 }
 
+
+#[cfg(feature = "owned-download")]
+pub(crate) enum DownloadOutcome { Saved, Cancelled, Failed }
+
+#[cfg(feature = "owned-download")]
+pub(crate) struct DownloadJob {
+    cancel: servo_net::urn_original_stream::DownloadCancellation,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+#[cfg(feature = "owned-download")]
+impl DownloadJob {
+    pub(crate) fn cancel(&self) -> bool { self.cancel.cancel() }
+}
+#[cfg(feature = "owned-download")]
+impl Drop for DownloadJob {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        // No detached writer on normal host shutdown. Cancellation is
+        // polled within 100ms unless an OS file operation is in progress.
+        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
+    }
+}
+
+#[cfg(feature = "owned-download")]
+pub(crate) fn start_direct_job(
+    owner: HWND, source: &Url, engine: &mut dyn urn_engine::Session,
+    done: impl FnOnce(DownloadOutcome) + Send + 'static,
+) -> io::Result<Option<DownloadJob>> {
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    let Some(selected) = choose(owner, source)? else { return Ok(None); };
+    let owned = engine.start_direct_attachment(selected.source(), LIMIT, true)
+        .map_err(io::Error::other)?;
+    let cancel = owned.cancellation();
+    let worker_cancel = cancel.clone();
+    let (directory, name) = selected.into_parts();
+    let worker = std::thread::Builder::new().name("URNDirectDownload".into()).spawn(move || {
+        let outcome = match crate::original_fetch_consumer::receive_owned(
+            owned, 1, &directory, &name, LIMIT, std::time::Duration::from_secs(600),
+        ) {
+            Ok(_) => DownloadOutcome::Saved,
+            Err(_) if worker_cancel.is_cancelled() => DownloadOutcome::Cancelled,
+            Err(_) => DownloadOutcome::Failed,
+        };
+        done(outcome);
+    })?;
+    Ok(Some(DownloadJob { cancel, worker: Some(worker) }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
