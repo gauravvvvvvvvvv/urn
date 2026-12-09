@@ -36,6 +36,7 @@ const STATUS: u16 = 10;
 pub const FOCUS_ADDRESS: u16 = 11;
 pub const NEXT_VIEW: u16 = 12;
 pub const PREVIOUS_VIEW: u16 = 13;
+pub const REOPEN_VIEW: u16 = 14;
 
 pub fn hwnd(window: &Window) -> io::Result<HWND> {
     match window.window_handle().map(|handle| handle.as_raw()) {
