@@ -49,7 +49,7 @@ def native_smoke(exe, evidence):
     user.PostMessageW.restype = wintypes.BOOL
     WM_SETTEXT, WM_GETTEXT, WM_COMMAND, WM_CLOSE = 0x000C, 0x000D, 0x0111, 0x0010
     CB_GETCOUNT, CB_GETCURSEL, CB_GETLBTEXT, CB_SETCURSEL = 0x146, 0x147, 0x148, 0x14E
-    html = (ROOT.parent/"urn-engine/tests/fixtures/native-browser.html").read_bytes()
+    html = (ROOT.parent/"urn-engine/tests/fixtures/native-browser.html").read_bytes() + b"<script>console.log(\'URN_CONSOLE_\'+(location.pathname===\'/b\'?\'B\':\'A\'))</script>"
     counts = {"/a":0,"/b":0}
     counter_lock = threading.Lock()
     class Handler(BaseHTTPRequestHandler):
@@ -275,6 +275,21 @@ def native_smoke(exe, evidence):
             require(user.IsWindowVisible(control(1000)), "Personal strip tab missing")
             require(not user.IsWindowVisible(control(1001)), "Work strip tab visible")
             passed("native_workspace_strip_pin_duplicate_and_history_setting")
+            command(27)
+            wait_for("console pane visible", lambda: user.IsWindowVisible(control(28)))
+            command(3)
+            wait_for("console captured active page", lambda: "URN_CONSOLE_B" in text_of(control(28)))
+            require(send(control(22), CB_SETCURSEL, 1) == 1, "Workspace selection failed")
+            command(22, 1)
+            page("A")
+            wait_for("per-tab console separation", lambda: "URN_CONSOLE_B" not in text_of(control(28)))
+            command(27)
+            wait_for("console closed", lambda: not user.IsWindowVisible(control(28)))
+            require(text_of(control(28)) == "", "Closing console did not clear the transcript")
+            require(send(control(22), CB_SETCURSEL, 0) == 0, "Workspace selection failed")
+            command(22, 1)
+            page("B")
+            passed("native_console_capture_isolation_and_clear")
             require(user.PostMessageW(parent, WM_CLOSE, 0, 0), "Restored window close failed")
             require(proc.wait(timeout=30) == 0, "Restored host did not exit cleanly")
             passed("native_restored_shutdown")
