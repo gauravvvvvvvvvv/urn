@@ -3,6 +3,8 @@
 // Tested independently until the engine exposes a download stream.
 #[cfg(test)]
 mod download_sink;
+#[cfg(test)]
+mod download_receiver;
 
 #[cfg(any(windows, test))]
 mod workspace;
