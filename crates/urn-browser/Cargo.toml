@@ -4,5 +4,21 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[dependencies]
-urn-engine = { git = "https://github.com/gauravvvvvvvvvv/urn-engine.git", rev = "d0ca8006ff835aeef26c95d8d794f08f1241febf" }
+[features]
+default = ["servo-multiprocess", "brave-content-blocking"]
+servo-multiprocess = ["urn-engine/servo-multiprocess"]
+brave-content-blocking = ["urn-engine/brave-content-blocking"]
+
+[target.'cfg(windows)'.dependencies]
+keyboard-types = "0.8.3"
+raw-window-handle = "0.6"
+urn-engine = { path = "../../../urn-engine/crates/urn-engine", features = ["servo-backend"] }
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Controls",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
