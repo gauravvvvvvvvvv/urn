@@ -98,7 +98,7 @@ impl ApplicationHandler<HostEvent> for App {
                 // Clear before polling, so notifications produced while draining
                 // the engine can enqueue another host event without being lost.
                 host.wake_pending.store(false, Ordering::Release);
-                host.poll();
+                host.poll(event_loop);
             },
             HostEvent::DividerDrag(x) => host.drag_divider(x),
             HostEvent::TabDrop { command, x, y } => host.drop_active_tab(command, x, y),
@@ -108,7 +108,7 @@ impl ApplicationHandler<HostEvent> for App {
                 }
             }
             HostEvent::Command(command) => {
-                if let Err(error) = host.command(command) {
+                if let Err(error) = host.command(event_loop, command) {
                     host.toolbar.status(&error.to_string());
                 }
             }
@@ -129,7 +129,7 @@ impl ApplicationHandler<HostEvent> for App {
                 _ => {}
             }
         } else if id == host.page.id() {
-            if let Err(error) = host.page_event(event) { host.toolbar.status(&error.to_string()); }
+            if let Err(error) = host.page_event(event_loop, event) { host.toolbar.status(&error.to_string()); }
         } else if host.split.as_ref().is_some_and(|pane| pane.window.id() == id) {
             if let Err(error) = host.split_event(event) { host.toolbar.status(&error.to_string()); }
         }
@@ -138,6 +138,8 @@ impl ApplicationHandler<HostEvent> for App {
 
 struct Tab {
     id: ViewId,
+    // In stable mode the native child belongs to exactly this view for its lifetime.
+    native_window: Option<Arc<Window>>,
     chrome: TabMeta,
     console: ConsoleLog,
     url: Option<Url>,
@@ -161,11 +163,16 @@ struct SplitPane {
     occluded: bool,
 }
 
+const STABLE_TAB_LIMIT: usize = 6;
+
 struct Host {
     // Destroy the compositor and remove native subclasses before dropping the windows.
     engine: Box<dyn Session>,
     toolbar: Toolbar,
     page: Arc<Window>,
+    // The initial painter stays alive but unused in stable-tab mode.
+    _base_page: Arc<Window>,
+    stable_tabs: bool,
     split: Option<SplitPane>,
     parent: Window,
     views: Vec<Tab>,
@@ -229,10 +236,18 @@ impl Host {
         let page = Arc::new(event_loop.create_window(attributes)?);
         page.set_ime_allowed(true);
         let (viewport, _) = Self::layout(&parent, &toolbar, &page, None, 50, false)?;
-        page.set_visible(true);
+        let stable_tabs = std::env::var("URN_STABLE_TAB_HOST").as_deref() == Ok("1");
+        // Retain six tab slots, one secondary pane and one recovery slot.
+        // Never silently truncate a restored session.
+        if stable_tabs && session_store.as_ref().and_then(|store| store.initial())
+            .is_some_and(|snapshot| snapshot.tabs.len() + usize::from(start.is_some()) > STABLE_TAB_LIMIT) {
+            return Err("Stable painter mode supports at most six restored tabs including the startup URL".into());
+        }
+        page.set_visible(!stable_tabs);
         let wake_pending = Arc::new(AtomicBool::new(false));
         let pending = wake_pending.clone();
         let config = EngineConfig {
+            independent_surface_limit: stable_tabs.then_some(8),
             persistent_profile: if temporary { None } else { std::env::var_os("URN_SITE_PROFILE_DIR").map(std::path::PathBuf::from) },
             experimental_multiprocess: std::env::var_os("URN_EXPERIMENTAL_MULTIPROCESS").is_some(),
             #[cfg(feature = "brave-content-blocking")]
@@ -250,7 +265,9 @@ impl Host {
         let mut host = Self {
             engine,
             toolbar,
+            _base_page: page.clone(),
             page,
+            stable_tabs,
             split: None,
             parent,
             viewport,
@@ -290,19 +307,19 @@ impl Host {
             host.record_history = snapshot.record_history;
             for (url, (workspace, pinned)) in snapshot.tabs.into_iter().zip(snapshot.tab_metadata) {
                 host.current_workspace = workspace;
-                host.create_tab(Some(url))?;
+                host.create_tab(event_loop, Some(url))?;
                 host.views.last_mut().expect("created tab").chrome.pinned = pinned;
             }
             host.switch_to(snapshot.active)?;
             if let Some(url) = start {
-                host.create_tab(Some(url))?;
+                host.create_tab(event_loop, Some(url))?;
                 host.switch_to(host.views.len() - 1)?;
             }
         } else if let Some(url) = start {
-            host.create_tab(Some(url))?;
+            host.create_tab(event_loop, Some(url))?;
             host.switch_to(0)?;
         } else {
-            host.new_view()?;
+            host.new_view(event_loop)?;
         }
         host.persist_session();
         host.refresh_library();
@@ -540,15 +557,69 @@ impl Host {
         self.active.and_then(|index| self.views.get(index)).map(|tab| tab.id)
     }
 
-    fn create_tab(&mut self, target: Option<Url>) -> Result<ViewId, EngineError> {
-        if self.views.len() >= MAX_TABS {
+    fn tab_limit(&self) -> usize {
+        if self.stable_tabs { STABLE_TAB_LIMIT } else { MAX_TABS }
+    }
+
+    fn allocate_tab_surface(&mut self, event_loop: &ActiveEventLoop) -> Result<(ViewId, Option<Arc<Window>>), EngineError> {
+        if !self.stable_tabs {
+            return Ok((self.engine.create_view(self.viewport)?, None));
+        }
+        let handle = self.parent.window_handle().map_err(|_| EngineError::BackendFailed("tab parent handle"))?.as_raw();
+        // SAFETY: The parent outlives each child. Engine owns a clone of the
+        // native window until its corresponding view is destroyed.
+        let attrs = unsafe { Window::default_attributes().with_title("").with_decorations(false)
+            .with_resizable(false).with_visible(false).with_parent_window(Some(handle)) };
+        let window = Arc::new(event_loop.create_window(attrs)
+            .map_err(|_| EngineError::BackendFailed("creating stable tab child"))?);
+        window.set_ime_allowed(true);
+        let id = self.engine.create_native_auxiliary(Box::new(window.clone()), self.viewport)?;
+        Ok((id, Some(window)))
+    }
+
+    fn activate_stable_surface(&mut self, id: ViewId, window: Arc<Window>) -> Result<(), EngineError> {
+        if self.page.id() == window.id() {
+            return self.engine.show_auxiliary(id, true);
+        }
+        // Place the hidden new window before visibility changes. If geometry or
+        // GPU selection fails, retain the previous visible native child.
+        let (viewport, _) = Self::layout(&self.parent, &self.toolbar, &window,
+            self.split.as_ref().map(|pane| pane.window.as_ref()), self.split_percent, self.panes_swapped)
+            .map_err(|_| EngineError::BackendFailed("placing stable tab child"))?;
+        self.engine.resize(id, viewport)?;
+        self.engine.show_auxiliary(id, true)?;
+        if let Some(previous) = self.active_id().filter(|previous| *previous != id) {
+            if self.composing {
+                let _ = self.engine.input(previous, Input::Composition(CompositionEvent {
+                    state: CompositionState::End, data: String::new(),
+                }));
+            }
+            if let Err(error) = self.engine.show_auxiliary(previous, false) {
+                let _ = self.engine.show_auxiliary(id, false);
+                return Err(error);
+            }
+        }
+        self.page.set_visible(false);
+        self.page = window;
+        self.viewport = viewport;
+        self.pointer = Point { x: 0.0, y: 0.0 };
+        self.modifiers = ModifiersState::empty();
+        self.composing = false;
+        self.consumed_shortcuts.clear();
+        self.occluded = false;
+        self.page.set_visible(!self.minimized);
+        Ok(())
+    }
+
+    fn create_tab(&mut self, event_loop: &ActiveEventLoop, target: Option<Url>) -> Result<ViewId, EngineError> {
+        if self.views.len() >= self.tab_limit() {
             return Err(EngineError::BackendFailed("preview tab limit reached"));
         }
         let command = self.next_tab_command;
         if command > workspace::LAST_TAB_COMMAND {
             return Err(EngineError::BackendFailed("tab command ID budget exhausted; restart preview"));
         }
-        let id = self.engine.create_view(self.viewport)?;
+        let (id, native_window) = self.allocate_tab_surface(event_loop)?;
         if self.toolbar.add_tab_button(command).is_err() {
             let _ = self.engine.destroy_view(id);
             return Err(EngineError::BackendFailed("creating native tab button"));
@@ -558,6 +629,7 @@ impl Host {
         let label = tab_label(None, target.as_ref());
         self.views.push(Tab {
             id,
+            native_window,
             chrome: TabMeta { command, workspace: self.current_workspace, pinned: false },
             console: ConsoleLog::default(),
             title: None,
@@ -609,14 +681,14 @@ impl Host {
         self.toolbar.workspace_state(self.current_workspace, selected.is_some_and(|t| t.pinned), self.record_history);
     }
 
-    fn switch_workspace(&mut self, workspace: usize) -> Result<(), EngineError> {
+    fn switch_workspace(&mut self, event_loop: &ActiveEventLoop, workspace: usize) -> Result<(), EngineError> {
         if workspace >= crate::workspace::WORKSPACES.len() { return Ok(()); }
         if let Some(index) = self.views.iter().position(|t| t.chrome.workspace == workspace) {
             self.switch_to(index)?;
         } else {
             let previous = self.current_workspace;
             self.current_workspace = workspace;
-            if let Err(error) = self.new_view() {
+            if let Err(error) = self.new_view(event_loop) {
                 self.current_workspace = previous;
                 self.strip_dirty = true;
                 self.refresh_strip();
@@ -626,8 +698,8 @@ impl Host {
         Ok(())
     }
 
-    fn new_view(&mut self) -> Result<ViewId, EngineError> {
-        let id = self.create_tab(None)?;
+    fn new_view(&mut self, event_loop: &ActiveEventLoop) -> Result<ViewId, EngineError> {
+        let id = self.create_tab(event_loop, None)?;
         self.switch_to(self.views.len() - 1)?;
         self.toolbar.focus_address();
         Ok(id)
@@ -684,10 +756,10 @@ impl Host {
         }
     }
 
-    fn navigate_active(&mut self, url: &Url) -> Result<(), EngineError> {
+    fn navigate_active(&mut self, event_loop: &ActiveEventLoop, url: &Url) -> Result<(), EngineError> {
         let Some(id) = self.active_id() else { return Ok(()) };
         if self.active.is_some_and(|index| self.views[index].crashed) {
-            self.recover_active(url)?;
+            self.recover_active(event_loop, url)?;
         } else {
             self.engine.navigate(id, url)?;
             if let Some(index) = self.active {
@@ -700,7 +772,7 @@ impl Host {
         Ok(())
     }
 
-    fn close_active(&mut self) -> Result<(), EngineError> {
+    fn close_active(&mut self, event_loop: &ActiveEventLoop) -> Result<(), EngineError> {
         let Some(index) = self.active else {
             return Ok(());
         };
@@ -712,13 +784,13 @@ impl Host {
         // replacement fails, retain the original tab instead of leaving the
         // entire command dispatcher without an active target.
         let next = if self.views.len() == 1 {
-            self.create_tab(None)?;
+            self.create_tab(event_loop, None)?;
             1
         } else if let Some(candidate) = (index+1..self.views.len()).chain(0..index)
             .find(|i| self.views[*i].chrome.workspace == self.current_workspace) {
             candidate
-        } else if self.views.len() < MAX_TABS {
-            self.create_tab(None)?;
+        } else if self.views.len() < self.tab_limit() {
+            self.create_tab(event_loop, None)?;
             self.views.len() - 1
         } else {
             (index + 1) % self.views.len()
@@ -743,26 +815,40 @@ impl Host {
 
     /// Replace a failed renderer in the same UI slot, only after a new
     /// view accepts navigation. Never retry automatically in a crash loop.
-    fn recover_active(&mut self, target: &Url) -> Result<(), EngineError> {
+    fn recover_active(&mut self, event_loop: &ActiveEventLoop, target: &Url) -> Result<(), EngineError> {
         let Some(index) = self.active else { return Ok(()) };
         let old = self.views[index].id;
         let chrome = self.views[index].chrome;
-        let fresh = self.engine.create_view(self.viewport)?;
+        let (fresh, native_window) = self.allocate_tab_surface(event_loop)?;
         if let Err(error) = self.engine.navigate(fresh, target) {
             let _ = self.engine.destroy_view(fresh);
             return Err(error);
         }
-        if let Err(error) = self.engine.show(Some(fresh)) {
+        let prior_window = self.views[index].native_window.clone();
+        let shown = match native_window.as_ref() {
+            Some(window) => self.activate_stable_surface(fresh, window.clone()),
+            None => self.engine.show(Some(fresh)),
+        };
+        if let Err(error) = shown {
             let _ = self.engine.destroy_view(fresh);
             return Err(error);
         }
         if let Err(error) = self.engine.destroy_view(old) {
-            let _ = self.engine.show(Some(old));
+            if let Some(window) = prior_window {
+                let _ = self.engine.show_auxiliary(fresh, false);
+                let _ = self.engine.show_auxiliary(old, true);
+                self.page.set_visible(false);
+                self.page = window;
+                self.page.set_visible(!self.minimized);
+            } else {
+                let _ = self.engine.show(Some(old));
+            }
             let _ = self.engine.destroy_view(fresh);
             return Err(error);
         }
         self.views[index] = Tab {
             id: fresh,
+            native_window,
             chrome,
             console: ConsoleLog::default(),
             url: Some(target.clone()),
@@ -782,9 +868,9 @@ impl Host {
         Ok(())
     }
 
-    fn reopen_closed(&mut self) -> Result<(), EngineError> {
+    fn reopen_closed(&mut self, event_loop: &ActiveEventLoop) -> Result<(), EngineError> {
         if let Some(target) = self.recently_closed.latest().cloned() {
-            self.create_tab(Some(target))?;
+            self.create_tab(event_loop, Some(target))?;
             self.switch_to(self.views.len() - 1)?;
             self.recently_closed.forget_latest();
         }
@@ -800,7 +886,11 @@ impl Host {
             self.views[index].restore_pending = false;
             self.views[index].status = "Restoring";
         }
-        self.engine.show(Some(id))?;
+        if let Some(window) = self.views[index].native_window.clone() {
+            self.activate_stable_surface(id, window)?;
+        } else {
+            self.engine.show(Some(id))?;
+        }
         let tab = &self.views[index];
         set_cursor(&self.page, tab.cursor);
         self.toolbar.select_view(index);
@@ -840,7 +930,7 @@ impl Host {
             .filter(|character| !character.is_control())
             .take(100)
             .collect::<String>();
-        let label = if self.temporary { "URN Temporary Preview" } else { "URN Preview" };
+        let label = if self.temporary { "URN Temporary Preview" } else if self.stable_tabs { "URN Stable Tab Preview" } else { "URN Preview" };
         self.parent.set_title(if title.is_empty() { label.to_owned() }
             else { format!("{title} — {label}") }.as_str());
     }
@@ -856,7 +946,7 @@ impl Host {
         Ok(unsafe { MessageBoxW(owner, message, w!("URN settings"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) } == IDYES)
     }
 
-    fn command(&mut self, action: u16) -> Result<(), EngineError> {
+    fn command(&mut self, event_loop: &ActiveEventLoop, action: u16) -> Result<(), EngineError> {
         let Some(id) = self.active_id() else {
             return Ok(());
         };
@@ -883,17 +973,17 @@ impl Host {
                 if self.views[index].crashed {
                     let target = self.views[index].url.clone().unwrap_or_else(||
                         Url::parse("about:blank").expect("static URL"));
-                    self.recover_active(&target)?;
+                    self.recover_active(event_loop, &target)?;
                 } else {
                     self.engine.reload(id)?;
                 }
             },
             toolbar::STOP => self.engine.stop(id)?,
             toolbar::NEW_VIEW => {
-                self.new_view()?;
+                self.new_view(event_loop)?;
             }
-            toolbar::CLOSE_VIEW => self.close_active()?,
-            toolbar::REOPEN_VIEW => self.reopen_closed()?,
+            toolbar::CLOSE_VIEW => self.close_active(event_loop)?,
+            toolbar::REOPEN_VIEW => self.reopen_closed(event_loop)?,
             toolbar::VIEWS => {
                 if let Some(index) = self
                     .toolbar
@@ -904,7 +994,7 @@ impl Host {
                 }
             }
             toolbar::WORKSPACE => {
-                if let Some(w) = self.toolbar.workspace_selection() { self.switch_workspace(w)?; }
+                if let Some(w) = self.toolbar.workspace_selection() { self.switch_workspace(event_loop, w)?; }
             }
             toolbar::MOVE_WORKSPACE => {
                 if let Some(index) = self.active {
@@ -923,7 +1013,7 @@ impl Host {
             }
             toolbar::DUPLICATE_TAB => {
                 let target = self.active.and_then(|i| self.views.get(i)).and_then(|t| t.url.clone());
-                self.create_tab(target)?;
+                self.create_tab(event_loop, target)?;
                 self.switch_to(self.views.len() - 1)?;
             }
             toolbar::SPLIT_NARROWER | toolbar::SPLIT_WIDER => {
@@ -1057,7 +1147,7 @@ impl Host {
                 if let Some(index) = self.toolbar.library_selection(action) {
                     let entries = if action == toolbar::BOOKMARKS { self.library.bookmarks() } else { self.library.history() };
                     if let Some(target) = entries.get(index).map(|entry| entry.url.clone()) {
-                        self.navigate_active(&target)?;
+                        self.navigate_active(event_loop, &target)?;
                     }
                 }
             }
@@ -1080,7 +1170,7 @@ impl Host {
             toolbar::GO => {
                 let typed = self.toolbar.address();
                 let url = navigation_target(&typed)?;
-                self.navigate_active(&url)?;
+                self.navigate_active(event_loop, &url)?;
             }
             _ => {}
         }
@@ -1092,7 +1182,7 @@ impl Host {
         Ok(())
     }
 
-    fn poll(&mut self) {
+    fn poll(&mut self, event_loop: &ActiveEventLoop) {
         for event in self.engine.poll() {
             match event {
                 Event::BackendError(error) => self.toolbar.status(&error.to_string()),
@@ -1245,7 +1335,7 @@ impl Host {
                             }
                         },
                         ViewEvent::CloseRequested if active => {
-                            if let Err(error) = self.close_active() {
+                            if let Err(error) = self.close_active(event_loop) {
                                 self.toolbar.status(&error.to_string());
                             }
                         }
@@ -1284,7 +1374,7 @@ impl Host {
         self.refresh_console();
     }
 
-    fn page_event(&mut self, event: WindowEvent) -> Result<(), EngineError> {
+    fn page_event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) -> Result<(), EngineError> {
         let Some(id) = self.active_id() else {
             return Ok(());
         };
@@ -1377,7 +1467,7 @@ impl Host {
                         if let PhysicalKey::Code(code) = event.physical_key {
                             self.consumed_shortcuts.insert(code);
                         }
-                        return self.command(action);
+                        return self.command(event_loop, action);
                     }
                     return Ok(());
                 }
