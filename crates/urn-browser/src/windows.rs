@@ -13,6 +13,8 @@ use urn_engine::{
     Point, RequestPolicy, Session, Url, ViewEvent, ViewId, Viewport, start_windowed,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_YESNO, MB_ICONWARNING, MB_DEFBUTTON2, IDYES};
+use windows_sys::core::w;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{
@@ -35,17 +37,19 @@ pub enum HostEvent {
     Command(u16),
 }
 
-pub fn run() -> Result<(), Box<dyn Error>> {
+pub fn run(temporary: bool) -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::with_user_event().build()?;
-    let start = std::env::args()
-        .nth(1)
-        .map(|url| navigation_target(&url))
-        .transpose()?;
+    let start = if temporary { None } else {
+        std::env::args().nth(1).map(|url| navigation_target(&url)).transpose()?
+    };
     // Persistence is explicitly opt-in and never enabled for a normal preview.
-    let session_store = std::env::var_os("URN_SESSION_FILE")
-        .map(|path| SessionStore::open(std::path::PathBuf::from(path)))
-        .transpose()?;
-    let library = Library::open(std::env::var_os("URN_LIBRARY_FILE").map(std::path::PathBuf::from))?;
+    let session_store = if temporary { None } else {
+        std::env::var_os("URN_SESSION_FILE")
+            .map(|path| SessionStore::open(std::path::PathBuf::from(path))).transpose()?
+    };
+    let library = Library::open(if temporary { None } else {
+        std::env::var_os("URN_LIBRARY_FILE").map(std::path::PathBuf::from)
+    })?;
     let mut app = App {
         proxy: event_loop.create_proxy(),
         host: None,
@@ -53,6 +57,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         start,
         session_store,
         library: Some(library),
+        temporary,
     };
     event_loop.run_app(&mut app)?;
     if let Some(error) = app.failure {
@@ -68,12 +73,13 @@ struct App {
     start: Option<Url>,
     session_store: Option<SessionStore>,
     library: Option<Library>,
+    temporary: bool,
 }
 
 impl ApplicationHandler<HostEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.host.is_none() {
-            match Host::start(event_loop, self.proxy.clone(), self.start.take(), self.session_store.take(), self.library.take().unwrap_or_default()) {
+            match Host::start(event_loop, self.proxy.clone(), self.start.take(), self.session_store.take(), self.library.take().unwrap_or_default(), self.temporary) {
                 Ok(host) => self.host = Some(host),
                 Err(error) => {
                     self.failure = Some(error);
@@ -180,6 +186,8 @@ struct Host {
     strip_dirty: bool,
     console_visible: bool,
     console_dirty: bool,
+    network_recording: bool,
+    temporary: bool,
 }
 
 impl Host {
@@ -189,13 +197,14 @@ impl Host {
         start: Option<Url>,
         session_store: Option<SessionStore>,
         library: Library,
+        temporary: bool,
     ) -> Result<Self, Box<dyn Error>> {
         let parent = event_loop.create_window(
             Window::default_attributes()
-                .with_title("URN Preview")
+                .with_title(if temporary { "URN Temporary Preview" } else { "URN Preview" })
                 .with_clip_children(true)
                 .with_inner_size(LogicalSize::new(1150.0, 750.0))
-                .with_min_inner_size(LogicalSize::new(640.0, 360.0)),
+                .with_min_inner_size(LogicalSize::new(640.0, 480.0)),
         )?;
         let toolbar = Toolbar::new(toolbar::hwnd(&parent)?, proxy.clone())?;
         let parent_handle = parent.window_handle()?.as_raw();
@@ -252,10 +261,12 @@ impl Host {
             last_bookmarked: None,
             current_workspace: 0,
             next_tab_command: workspace::FIRST_TAB_COMMAND,
-            record_history: true,
+            record_history: !temporary,
             strip_dirty: true,
             console_visible: false,
             console_dirty: false,
+            network_recording: false,
+            temporary,
         };
         let restored = host.session_store.as_ref().and_then(|store| store.initial().cloned());
         if let Some(snapshot) = restored {
@@ -768,14 +779,20 @@ impl Host {
             .filter(|character| !character.is_control())
             .take(100)
             .collect::<String>();
-        self.parent.set_title(
-            if title.is_empty() {
-                "URN Preview".to_owned()
-            } else {
-                format!("{title} — URN Preview")
-            }
-            .as_str(),
-        );
+        let label = if self.temporary { "URN Temporary Preview" } else { "URN Preview" };
+        self.parent.set_title(if title.is_empty() { label.to_owned() }
+            else { format!("{title} — {label}") }.as_str());
+    }
+
+    fn confirm_data_clear(&self, cache_only: bool) -> Result<bool, EngineError> {
+        let owner = toolbar::hwnd(&self.parent).map_err(|_| EngineError::BackendFailed("settings dialog"))?;
+        let message = if cache_only {
+            w!("Clear the HTTP cache for this browser process? This does not clear site storage.")
+        } else {
+            w!("Clear cookies and local/session Web Storage for all known sites in this browser process? You may be signed out. IndexedDB and other data are not covered.")
+        };
+        // SAFETY: The owner window and static strings remain valid during the modal call.
+        Ok(unsafe { MessageBoxW(owner, message, w!("URN settings"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) } == IDYES)
     }
 
     fn command(&mut self, action: u16) -> Result<(), EngineError> {
@@ -845,10 +862,55 @@ impl Host {
                 self.create_tab(target)?;
                 self.switch_to(self.views.len() - 1)?;
             }
+            toolbar::SETTINGS => { self.toolbar.toggle_settings(); self.resize(); }
+            toolbar::CLEAR_CACHE => {
+                if self.confirm_data_clear(true)? {
+                    self.engine.clear_http_cache()?;
+                    self.toolbar.status("HTTP cache clear requested");
+                }
+            }
+            toolbar::CLEAR_SITE_DATA => {
+                if self.confirm_data_clear(false)? {
+                    self.engine.clear_cookies_and_web_storage()?;
+                    self.toolbar.status("Cookie and Web Storage clear requested");
+                }
+            }
+            toolbar::TEMPORARY_WINDOW => {
+                let executable = std::env::current_exe().map_err(|_| EngineError::BackendFailed("locating URN executable"))?;
+                std::process::Command::new(executable).arg("--temporary-window")
+                    .env_remove("URN_SESSION_FILE").env_remove("URN_LIBRARY_FILE").env_remove("URN_SITE_PROFILE_DIR")
+                    .spawn().map_err(|_| EngineError::BackendFailed("starting temporary browser process"))?;
+                self.toolbar.status("Temporary browser process started; not an anonymity or sandbox guarantee");
+            }
+            toolbar::NETWORK_LOG => {
+                if self.temporary {
+                    self.toolbar.status("Request recording is disabled in temporary windows");
+                } else {
+                    let enabled = !self.network_recording;
+                    self.engine.observe_requests(enabled)?;
+                    self.network_recording = enabled;
+                    self.toolbar.set_network_recording(enabled);
+                    if enabled && !self.console_visible {
+                        self.console_visible = true;
+                        self.toolbar.set_console_visible(true);
+                        self.console_dirty = true;
+                        self.resize();
+                    }
+                    if !enabled {
+                        // Clear the mixed transcript to discard every request entry.
+                        for tab in &mut self.views { tab.console.clear(); }
+                        self.console_dirty = true;
+                        self.toolbar.set_console_text("");
+                    }
+                }
+            }
             toolbar::CONSOLE => {
                 self.console_visible = !self.console_visible;
                 self.toolbar.set_console_visible(self.console_visible);
                 if !self.console_visible {
+                    self.engine.observe_requests(false)?;
+                    self.network_recording = false;
+                    self.toolbar.set_network_recording(false);
                     for tab in &mut self.views { tab.console.clear(); }
                     self.toolbar.set_console_text("");
                 }
@@ -857,6 +919,7 @@ impl Host {
                 self.toolbar.status(if self.console_visible { "Console recording (in memory only)" } else { "Console cleared" });
             }
             toolbar::RECORD_HISTORY => {
+                if self.temporary { self.toolbar.status("History recording is disabled in temporary windows"); return Ok(()); }
                 self.record_history = !self.record_history;
                 self.strip_dirty = true;
                 self.session_dirty = true;
@@ -986,7 +1049,15 @@ impl Host {
                                 self.toolbar.set_view_label(index, &tab_label(tab.title.as_deref(), tab.url.as_ref()));
                             }
                         }
-                        ViewEvent::Console(message) if self.console_visible => {
+                        ViewEvent::ResourceRequested(request) if self.network_recording => {
+                            let line = format!("[request] {} {} {}{}{}", request.method, request.origin,
+                                if request.host_policy_allowed { "host policy: allowed" } else { "host policy: denied" },
+                                if request.redirect { " (redirect)" } else { "" },
+                                if request.main_frame { " (main frame)" } else { "" });
+                            self.views[index].console.push(&line);
+                            self.console_dirty |= active;
+                        }
+                        ViewEvent::Console(message) if self.console_visible && !self.temporary => {
                             self.views[index].console.push(&message);
                             self.console_dirty |= active;
                         }
