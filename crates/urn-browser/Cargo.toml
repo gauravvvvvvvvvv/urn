@@ -8,8 +8,11 @@ license.workspace = true
 default = ["servo-multiprocess", "brave-content-blocking"]
 servo-multiprocess = ["urn-engine/servo-multiprocess"]
 brave-content-blocking = ["urn-engine/brave-content-blocking"]
+# Experimental: requires the reviewed original-fetch-stream servo-net patch.
+original-fetch-consumer = ["dep:servo_net"]
 
 [target.'cfg(windows)'.dependencies]
+servo_net = { package = "servo-net", version = "=0.8.0", optional = true }
 keyboard-types = "0.8.3"
 raw-window-handle = "0.6"
 urn-engine = { path = "../../../urn-engine/crates/urn-engine", features = ["servo-backend"] }
