@@ -3,6 +3,9 @@
 // Tested independently until the engine exposes a download stream.
 #[cfg(test)]
 mod download_sink;
+// Isolated tests only: never expose real credentials to the unsandboxed preview.
+#[cfg(all(test, windows))]
+mod credential_vault;
 
 #[cfg(windows)]
 mod browser_model;
