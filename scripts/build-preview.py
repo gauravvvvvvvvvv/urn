@@ -18,8 +18,9 @@ PATCHES = {
     "servo-net": "servo-net-0.8.0",
     "servo-constellation": "servo-constellation-0.8.0",
     "ipc-channel": "ipc-channel-0.23.1",
+    "servo-storage": "servo-storage-0.8.0",
 }
-FEATURES = ["servo-multiprocess", "brave-content-blocking"]
+FEATURES = ["servo-multiprocess", "brave-content-blocking", "persistent-profile"]
 
 
 def require(ok, message):
