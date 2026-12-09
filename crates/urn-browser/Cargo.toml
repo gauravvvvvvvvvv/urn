@@ -16,6 +16,7 @@ urn-engine = { path = "../../../urn-engine/crates/urn-engine", features = ["serv
 winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
+    "Win32_Security_Credentials",
     "Win32_Graphics_Gdi",
     "Win32_UI_Controls",
     "Win32_UI_Input_KeyboardAndMouse",
