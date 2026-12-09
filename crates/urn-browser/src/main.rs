@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// Tested independently until the engine exposes a download stream.
-#[cfg(test)]
+// Experimental original-fetch consumer is opt-in in the native UI.
+#[cfg(any(test, all(windows, feature = "original-fetch-consumer")))]
 mod download_sink;
+#[cfg(any(test, all(windows, feature = "original-fetch-consumer")))]
+mod download_receiver;
+#[cfg(all(windows, feature = "original-fetch-consumer"))]
+mod original_fetch_consumer;
+#[cfg(all(windows, feature = "original-fetch-consumer"))]
+mod download_consent;
 // Isolated tests only: never expose real credentials to the unsandboxed preview.
 #[cfg(all(test, windows))]
 mod credential_vault;

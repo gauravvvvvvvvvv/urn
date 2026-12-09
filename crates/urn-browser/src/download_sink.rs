@@ -90,13 +90,32 @@ impl DownloadSink {
     /// cannot perform this operation, fail rather than using overwrite rename.
     /// The caller must also apply OS quarantine/Mark-of-the-Web before
     /// considering the file a normal browser download.
-    pub fn finish(mut self) -> io::Result<PathBuf> {
+    pub fn finish(self) -> io::Result<PathBuf> {
+        self.finish_with_quarantine(|_| Ok(()))
+    }
+
+    /// Mark the same staged file object before publishing its final name.
+    /// The final hard link inherits the file's alternate data stream on NTFS.
+    /// Fail closed if the destination cannot preserve the stream.
+    #[cfg(windows)]
+    pub fn finish_quarantined(self) -> io::Result<PathBuf> {
+        self.finish_with_quarantine(|path| {
+            let mut name = path.as_os_str().to_os_string();
+            name.push(":Zone.Identifier");
+            let mut zone = OpenOptions::new().write(true).create_new(true).open(PathBuf::from(name))?;
+            zone.write_all(b"[ZoneTransfer]\r\nZoneId=3\r\n")?;
+            zone.sync_all()
+        })
+    }
+
+    pub(crate) fn finish_with_quarantine(mut self, quarantine: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
         if self.failed || self.expected.is_some_and(|expected| expected != self.received) {
             return Err(invalid("Incomplete or failed download"));
         }
         let file = self.file.take().expect("open sink");
         file.sync_all()?;
         drop(file);
+        quarantine(&self.temporary)?;
         fs::hard_link(&self.temporary, &self.destination)?;
         // Drop will make a best-effort second attempt at removing the staging name.
         let _ = fs::remove_file(&self.temporary);
@@ -156,6 +175,27 @@ mod tests {
         fs::write(dir.0.join("race.txt"), b"existing").unwrap();
         assert!(sink.finish().is_err());
         assert_eq!(fs::read(dir.0.join("race.txt")).unwrap(), b"existing");
+    }
+
+    #[test]
+    fn quarantine_failure_never_publishes() {
+        let dir = Directory::new();
+        let mut sink = DownloadSink::new(&dir.0, "marked.bin", 8, Some(2)).unwrap();
+        sink.append(b"ok").unwrap();
+        assert!(sink.finish_with_quarantine(|_| Err(io::Error::other("quarantine failed"))).is_err());
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_quarantine_survives_publication() {
+        let dir = Directory::new();
+        let mut sink = DownloadSink::new(&dir.0, "marked.bin", 8, Some(2)).unwrap();
+        sink.append(b"ok").unwrap();
+        let path = sink.finish_quarantined().unwrap();
+        let mut stream = path.as_os_str().to_os_string();
+        stream.push(":Zone.Identifier");
+        assert_eq!(fs::read(PathBuf::from(stream)).unwrap(), b"[ZoneTransfer]\r\nZoneId=3\r\n");
     }
 
     #[test]

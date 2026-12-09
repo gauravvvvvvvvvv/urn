@@ -65,6 +65,10 @@ pub const SPLIT_WIDER: u16 = 39;
 pub const SPLIT_COPY_TAB: u16 = 40;
 const DIVIDER: u16 = 41;
 pub const SPLIT_SWAP: u16 = 42;
+#[cfg(feature = "owned-download")]
+pub const SAVE_ATTACHMENT: u16 = 44;
+#[cfg(feature = "owned-download")]
+pub const CANCEL_ATTACHMENT: u16 = 45;
 
 pub fn hwnd(window: &Window) -> io::Result<HWND> {
     match window.window_handle().map(|handle| handle.as_raw()) {
@@ -207,6 +211,15 @@ unsafe extern "system" fn on_message(
                  GetKeyState(i32::from(VK_MENU)) < 0,
                  GetDlgCtrlID(window))
             };
+            #[cfg(feature = "owned-download")]
+            if address == i32::from(ADDRESS) && ctrl && shift && !alt && (wparam == usize::from(VK_RETURN) || wparam == 0x08) {
+                if (lparam & (1 << 30)) == 0 {
+                    let _ = state.proxy.send_event(HostEvent::Command(
+                        if wparam == usize::from(VK_RETURN) { SAVE_ATTACHMENT } else { CANCEL_ATTACHMENT }
+                    ));
+                }
+                return 0;
+            }
             if (address == i32::from(ADDRESS) || address == i32::from(SPLIT_ADDRESS)) && wparam == usize::from(VK_RETURN) && !ctrl && !alt {
                 Some(if address == i32::from(SPLIT_ADDRESS) { SPLIT_GO } else { GO })
             } else {
