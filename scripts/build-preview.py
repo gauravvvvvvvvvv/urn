@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Local Windows development build. Never installs patches or publishes artifacts."""
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+ENGINE = ROOT.parent / "urn-engine"
+PATCHES = {
+    "servo-net": "servo-net-0.8.0",
+    "servo-constellation": "servo-constellation-0.8.0",
+    "ipc-channel": "ipc-channel-0.23.1",
+}
+FEATURES = ["servo-multiprocess", "brave-content-blocking"]
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def git(repo, *args):
+    return subprocess.check_output(
+        ["git", "--no-pager", "-C", str(repo), *args], text=True
+    ).strip()
+
+
+def check_engine():
+    pin = tomllib.loads((ROOT / "engine.lock").read_text(encoding="utf-8"))
+    require(ENGINE.is_dir(), "Expected the existing sibling urn-engine checkout.")
+    revision = git(ENGINE, "rev-parse", "HEAD")
+    result = subprocess.run([
+        "git", "--no-pager", "-C", str(ENGINE), "merge-base", "--is-ancestor",
+        pin["minimum_revision"], revision,
+    ])
+    require(result.returncode == 0, "Engine checkout does not contain the required native-preview revision.")
+    root_manifest = tomllib.loads((ENGINE / "Cargo.toml").read_text(encoding="utf-8"))
+    browser_manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    for name, directory in PATCHES.items():
+        expected = ENGINE / "upstream" / "vendor" / directory
+        require((expected / "Cargo.toml").is_file(),
+                f"Missing {name} vendor source; use the engine's documented guarded patch installers.")
+        for repo, manifest in ((ENGINE, root_manifest), (ROOT, browser_manifest)):
+            path = manifest.get("patch", {}).get("crates-io", {}).get(name, {}).get("path")
+            require(path is not None and (repo / path).resolve() == expected.resolve(),
+                    f"{repo.name} does not resolve {name} to the expected local patched source.")
+    require((ENGINE / "Cargo.lock").is_file(), "Missing engine lockfile.")
+    require((ENGINE / "crates/urn-engine-sandbox/tests/ipc_registry.rs").is_file(),
+            "Engine IPC registry tests are missing; finish the documented patch installation.")
+    return revision
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def build(profile, allow_network, refresh_lock, log):
+    env = os.environ.copy()
+    env.setdefault("CARGO_BUILD_JOBS", "1")
+    env.setdefault("CARGO_TARGET_DIR", str(ENGINE / "target"))
+    lock = ROOT / "Cargo.lock"
+    fresh = not lock.exists()
+    if fresh:
+        # Keep previously selected versions whenever Cargo can reuse them.
+        shutil.copy2(ENGINE / "Cargo.lock", lock)
+    cmd = ["cargo", "build", "-p", "urn-browser", "--profile", profile,
+           "--target", "x86_64-pc-windows-msvc",
+           "--message-format=json-render-diagnostics"]
+    if not allow_network:
+        cmd.append("--offline")
+    if not fresh and not refresh_lock:
+        cmd.append("--locked")
+    print(" ".join(cmd), flush=True)
+    exe = angle = None
+    with log.open("w", encoding="utf-8") as out:
+        proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True,
+                                encoding="utf-8", errors="replace")
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            out.write(line)
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                print(line, end="", flush=True)
+                continue
+            if item.get("reason") == "compiler-message":
+                print(item.get("message", {}).get("rendered") or "", end="", flush=True)
+            elif item.get("reason") == "compiler-artifact" and item.get("target", {}).get("name") == "urn-browser":
+                if item.get("executable"):
+                    exe = Path(item["executable"])
+            elif item.get("reason") == "build-script-executed" and "#mozangle@" in item.get("package_id", ""):
+                angle = Path(item["out_dir"])
+        require(proc.wait() == 0, f"Cargo failed; see {log}. If only the seeded lock is stale, inspect it and use --refresh-lock.")
+    require(exe is not None and exe.is_file(), "Cargo did not report a browser executable.")
+    require(angle is not None and angle.is_dir(), "Cargo did not report the ANGLE runtime directory.")
+    return exe, angle
+
+
+def stage(exe, angle, profile, revision, destination):
+    destination.mkdir()
+    sources = {
+        "urn-browser.exe": exe,
+        "libEGL.dll": angle / "libEGL.dll",
+        "libGLESv2.dll": angle / "libGLESv2.dll",
+        "LICENSE": ROOT / "LICENSE",
+        "Cargo.lock": ROOT / "Cargo.lock",
+        "engine.lock": ROOT / "engine.lock",
+        "servo.lock": ENGINE / "upstream/servo.lock",
+        "SECURITY.md": ENGINE / "SECURITY.md",
+        "THIRD_PARTY_NOTICES.md": ENGINE / "THIRD_PARTY_NOTICES.md",
+        "BROWSER_NOTICES.md": ROOT / "THIRD_PARTY_NOTICES.md",
+    }
+    for license_name in ("LICENSE-MIT", "LICENSE-APACHE"):
+        sources[f"ipc-channel-{license_name}"] = ENGINE / "upstream/vendor/ipc-channel-0.23.1" / license_name
+    for name, source in sources.items():
+        require(source.is_file(), f"Missing preview resource: {name}")
+        shutil.copy2(source, destination / name)
+    (destination / "DEVELOPMENT_ONLY.txt").write_text(
+        "Controlled development only; actual Servo renderer sandboxing is NOT verified.\n"
+        "Use trusted local fixtures. Do not enter credentials or browse untrusted sites.\n"
+        "Incomplete license inventory; do not redistribute as a release.\n",
+        encoding="utf-8",
+    )
+    hashes = {p.name: digest(p) for p in sorted(destination.iterdir()) if p.is_file()}
+    manifest = {
+        "scope": "local development only",
+        "browser_revision": git(ROOT, "rev-parse", "HEAD"),
+        "engine_revision": revision,
+        "browser_dirty": bool(git(ROOT, "status", "--porcelain")),
+        "engine_dirty": bool(git(ENGINE, "status", "--porcelain")),
+        "profile": profile, "features": FEATURES, "sha256": hashes,
+    }
+    (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    for name, checksum in hashes.items():
+        require(digest(destination / name) == checksum, f"Staged checksum mismatch: {name}")
+    print(f"Development preview: {destination / 'urn-browser.exe'}", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", choices=("dev", "dev-optimized", "release"), default="dev")
+    parser.add_argument("--allow-network", action="store_true", help="Permit Cargo dependency downloads.")
+    parser.add_argument("--refresh-lock", action="store_true", help="Allow Cargo to reconcile a stale browser lockfile.")
+    args = parser.parse_args()
+    require(sys.platform == "win32" and sys.maxsize > 2**32, "Use x64 Python on Windows in the existing compiler shell.")
+    revision = check_engine()
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+    preview = ROOT / "target/preview"
+    preview.mkdir(parents=True, exist_ok=True)
+    exe, angle = build(args.profile, args.allow_network, args.refresh_lock, preview / f"{stamp}.log")
+    stage(exe, angle, args.profile, revision, preview / stamp)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, subprocess.CalledProcessError, ValueError) as error:
+        print(f"URN preview: {error}", file=sys.stderr)
+        sys.exit(1)
