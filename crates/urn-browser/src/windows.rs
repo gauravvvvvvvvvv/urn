@@ -23,7 +23,7 @@ use winit::keyboard::{Key as NativeKey, KeyCode, KeyLocation, ModifiersState, Ph
 use winit::platform::windows::WindowAttributesExtWindows;
 use winit::window::{CursorIcon, Window, WindowId};
 
-use crate::browser_model::{address_target, shortcut, tab_label};
+use crate::browser_model::{navigation_target, shortcut, tab_label, RecentlyClosed};
 use crate::toolbar::{self, Toolbar};
 
 pub enum HostEvent {
@@ -35,7 +35,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let event_loop = EventLoop::with_user_event().build()?;
     let start = std::env::args()
         .nth(1)
-        .map(|url| address_target(&url))
+        .map(|url| navigation_target(&url))
         .transpose()?;
     let mut app = App {
         proxy: event_loop.create_proxy(),
@@ -114,6 +114,7 @@ struct Tab {
     back: bool,
     forward: bool,
     status: &'static str,
+    crashed: bool,
 }
 
 struct Host {
@@ -123,6 +124,7 @@ struct Host {
     page: Arc<Window>,
     parent: Window,
     views: Vec<Tab>,
+    recently_closed: RecentlyClosed,
     active: Option<usize>,
     viewport: Viewport,
     pointer: Point,
@@ -185,6 +187,7 @@ impl Host {
             parent,
             viewport,
             views: Vec::new(),
+            recently_closed: RecentlyClosed::default(),
             active: None,
             pointer: Point { x: 0.0, y: 0.0 },
             modifiers: ModifiersState::empty(),
@@ -255,6 +258,7 @@ impl Host {
             back: false,
             forward: false,
             status: "Ready",
+            crashed: false,
         });
         self.toolbar.add_view();
         self.switch_to(self.views.len() - 1)?;
@@ -267,13 +271,61 @@ impl Host {
             return Ok(());
         };
         self.engine.destroy_view(self.views[index].id)?;
-        self.views.remove(index);
+        let tab = self.views.remove(index);
+        self.recently_closed.remember(tab.url);
         self.toolbar.remove_view(index);
         self.active = None;
         if self.views.is_empty() {
             self.new_view()?;
         } else {
             self.switch_to(index.min(self.views.len() - 1))?;
+        }
+        Ok(())
+    }
+
+    /// Replace a failed renderer in the same UI slot, only after a new
+    /// view accepts navigation. Never retry automatically in a crash loop.
+    fn recover_active(&mut self, target: &Url) -> Result<(), EngineError> {
+        let Some(index) = self.active else { return Ok(()) };
+        let old = self.views[index].id;
+        let fresh = self.engine.create_view(self.viewport)?;
+        if let Err(error) = self.engine.navigate(fresh, target) {
+            let _ = self.engine.destroy_view(fresh);
+            return Err(error);
+        }
+        if let Err(error) = self.engine.show(Some(fresh)) {
+            let _ = self.engine.destroy_view(fresh);
+            return Err(error);
+        }
+        if let Err(error) = self.engine.destroy_view(old) {
+            let _ = self.engine.show(Some(old));
+            let _ = self.engine.destroy_view(fresh);
+            return Err(error);
+        }
+        self.views[index] = Tab {
+            id: fresh,
+            url: Some(target.clone()),
+            title: None,
+            cursor: Cursor::default(),
+            back: false,
+            forward: false,
+            status: "Recovering page",
+            crashed: false,
+        };
+        self.composing = false;
+        self.consumed_shortcuts.clear();
+        self.toolbar.set_view_label(index, &tab_label(None, Some(target)));
+        self.switch_to(index)?;
+        Ok(())
+    }
+
+    fn reopen_closed(&mut self) -> Result<(), EngineError> {
+        if let Some(target) = self.recently_closed.latest().cloned() {
+            let id = self.new_view()?;
+            self.engine.navigate(id, &target)?;
+            self.recently_closed.forget_latest();
+            self.toolbar.set_address(target.as_str());
+            self.focus_page()?;
         }
         Ok(())
     }
@@ -287,7 +339,7 @@ impl Host {
         self.toolbar
             .set_address(tab.url.as_ref().map_or("about:blank", Url::as_str));
         self.toolbar.status(tab.status);
-        self.toolbar.set_history(tab.back, tab.forward);
+        self.toolbar.set_history(tab.back && !tab.crashed, tab.forward && !tab.crashed);
         self.active = Some(index);
         self.update_title();
         self.focus_page()?;
@@ -341,12 +393,22 @@ impl Host {
             }
             toolbar::BACK => self.engine.back(id)?,
             toolbar::FORWARD => self.engine.forward(id)?,
-            toolbar::RELOAD => self.engine.reload(id)?,
+            toolbar::RELOAD => {
+                let index = self.active.expect("active view");
+                if self.views[index].crashed {
+                    let target = self.views[index].url.clone().unwrap_or_else(||
+                        Url::parse("about:blank").expect("static URL"));
+                    self.recover_active(&target)?;
+                } else {
+                    self.engine.reload(id)?;
+                }
+            },
             toolbar::STOP => self.engine.stop(id)?,
             toolbar::NEW_VIEW => {
                 self.new_view()?;
             }
             toolbar::CLOSE_VIEW => self.close_active()?,
+            toolbar::REOPEN_VIEW => self.reopen_closed()?,
             toolbar::VIEWS => {
                 if let Some(index) = self
                     .toolbar
@@ -358,8 +420,12 @@ impl Host {
             }
             toolbar::GO => {
                 let typed = self.toolbar.address();
-                let url = address_target(&typed)?;
-                self.engine.navigate(id, &url)?;
+                let url = navigation_target(&typed)?;
+                if self.active.is_some_and(|index| self.views[index].crashed) {
+                    self.recover_active(&url)?;
+                } else {
+                    self.engine.navigate(id, &url)?;
+                }
                 self.toolbar.set_address(url.as_str());
                 self.focus_page()?;
             }
@@ -436,9 +502,13 @@ impl Host {
                         }
                         ViewEvent::Crashed => {
                             if let Some(tab) = self.views.iter_mut().find(|tab| tab.id == id) {
-                                tab.status = "Page process failed";
+                                tab.status = "Page process failed — reload to retry";
+                                tab.crashed = true;
                             }
-                            if active { self.toolbar.status("Page process failed"); }
+                            if active {
+                                self.toolbar.status("Page process failed — reload to retry");
+                                self.toolbar.set_history(false, false);
+                            }
                         },
                         ViewEvent::CloseRequested if active => {
                             if let Err(error) = self.close_active() {
