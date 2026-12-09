@@ -236,8 +236,11 @@ impl Host {
         if let Some(snapshot) = restored {
             // Create hidden blank views first. Only the selected restored tab
             // navigates immediately; others load when the user selects them.
-            for url in snapshot.tabs {
+            host.record_history = snapshot.record_history;
+            for (url, (workspace, pinned)) in snapshot.tabs.into_iter().zip(snapshot.tab_metadata) {
+                host.current_workspace = workspace;
                 host.create_tab(Some(url))?;
+                host.views.last_mut().expect("created tab").chrome.pinned = pinned;
             }
             host.switch_to(snapshot.active)?;
             if let Some(url) = start {
@@ -386,6 +389,8 @@ impl Host {
         let blank = Url::parse("about:blank").expect("static URL");
         let snapshot = Snapshot {
             active,
+            record_history: self.record_history,
+            tab_metadata: self.views.iter().map(|tab| (tab.chrome.workspace, tab.chrome.pinned)).collect(),
             tabs: self.views.iter().map(|tab|
                 tab.url.as_ref().filter(|url| persistable(url)).cloned()
                     .unwrap_or_else(|| blank.clone())
@@ -456,9 +461,11 @@ impl Host {
         } else if let Some(candidate) = (index+1..self.views.len()).chain(0..index)
             .find(|i| self.views[*i].chrome.workspace == self.current_workspace) {
             candidate
-        } else {
+        } else if self.views.len() < MAX_TABS {
             self.create_tab(None)?;
             self.views.len() - 1
+        } else {
+            (index + 1) % self.views.len()
         };
         self.switch_to(next)?;
         self.engine.destroy_view(self.views[index].id)?;
@@ -637,12 +644,14 @@ impl Host {
                     self.views[index].chrome.workspace = (self.current_workspace + 1) % workspace::WORKSPACES.len();
                     self.current_workspace = self.views[index].chrome.workspace;
                     self.strip_dirty = true;
+                    self.session_dirty = true;
                 }
             }
             toolbar::PIN_TAB => {
                 if let Some(index) = self.active {
                     self.views[index].chrome.pinned = !self.views[index].chrome.pinned;
                     self.strip_dirty = true;
+                    self.session_dirty = true;
                 }
             }
             toolbar::DUPLICATE_TAB => {
@@ -653,6 +662,7 @@ impl Host {
             toolbar::RECORD_HISTORY => {
                 self.record_history = !self.record_history;
                 self.strip_dirty = true;
+                self.session_dirty = true;
                 self.toolbar.status(if self.record_history { "Recording recent pages" } else { "Recent-page recording paused" });
             }
             workspace::FIRST_TAB_COMMAND..=workspace::LAST_TAB_COMMAND => {
@@ -749,6 +759,7 @@ impl Host {
                                 }
                                 self.session_dirty |= tab.url.as_ref() != Some(&url);
                                 tab.url = Some(url);
+                                self.strip_dirty = true;
                                 self.toolbar.set_view_label(index, &tab_label(tab.title.as_deref(), tab.url.as_ref()));
                             }
                         }
@@ -780,7 +791,7 @@ impl Host {
                             if let Some(tab) = self.views.iter_mut().find(|tab| tab.id == id) {
                                 tab.status = status;
                             }
-                            if state == NavigationState::Complete {
+                            if self.record_history && state == NavigationState::Complete {
                                 let tab = &self.views[index];
                                 if !tab.restore_pending && !tab.awaiting_initial_url && !tab.crashed {
                                     if let Some(url) = &tab.url {
@@ -828,6 +839,7 @@ impl Host {
         } else {
             self.update_bookmark_state();
         }
+        self.refresh_strip();
     }
 
     fn page_event(&mut self, event: WindowEvent) -> Result<(), EngineError> {
