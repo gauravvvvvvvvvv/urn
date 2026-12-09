@@ -52,6 +52,11 @@ const CONSOLE_TEXT: u16 = 28;
 pub const SPLIT_TOGGLE: u16 = 29;
 pub const SPLIT_GO: u16 = 30;
 const SPLIT_ADDRESS: u16 = 31;
+pub const SETTINGS: u16 = 32;
+pub const CLEAR_CACHE: u16 = 33;
+pub const CLEAR_SITE_DATA: u16 = 34;
+pub const TEMPORARY_WINDOW: u16 = 35;
+pub const NETWORK_LOG: u16 = 36;
 
 pub fn hwnd(window: &Window) -> io::Result<HWND> {
     match window.window_handle().map(|handle| handle.as_raw()) {
@@ -141,7 +146,7 @@ unsafe extern "system" fn on_message(
             let id = wparam as u16;
             let notification = (wparam >> 16) as u32;
             match id {
-                BACK..=CLOSE_VIEW | REOPEN_VIEW | TOGGLE_BOOKMARK | CLEAR_HISTORY | MOVE_WORKSPACE | PIN_TAB | DUPLICATE_TAB | RECORD_HISTORY | CONSOLE | SPLIT_TOGGLE | SPLIT_GO if notification == 0 => Some(id),
+                BACK..=CLOSE_VIEW | REOPEN_VIEW | TOGGLE_BOOKMARK | CLEAR_HISTORY | MOVE_WORKSPACE | PIN_TAB | DUPLICATE_TAB | RECORD_HISTORY | CONSOLE | SPLIT_TOGGLE | SPLIT_GO | SETTINGS | CLEAR_CACHE | CLEAR_SITE_DATA | TEMPORARY_WINDOW | NETWORK_LOG if notification == 0 => Some(id),
                 VIEWS | BOOKMARKS | HISTORY | WORKSPACE if notification == CBN_SELCHANGE => Some(id),
                 crate::workspace::FIRST_TAB_COMMAND..=crate::workspace::LAST_TAB_COMMAND if notification == 0 => Some(id),
                 _ => None,
@@ -182,6 +187,9 @@ pub struct Toolbar {
     split_address: HWND,
     split_go: HWND,
     split_visible: bool,
+    settings_visible: bool,
+    settings: HWND,
+    settings_buttons: [HWND; 4],
     parent: HWND,
     proxy: EventLoopProxy<HostEvent>,
     strip: BTreeMap<u16, (HWND, Subclass)>,
@@ -253,10 +261,19 @@ impl Toolbar {
             ShowWindow(split_address, SW_HIDE);
             ShowWindow(split_go, SW_HIDE);
         };
+        let settings = control(parent, SETTINGS, w!("BUTTON"), w!("Settings"), 0, 0)?;
+        let settings_buttons = [
+            control(parent, CLEAR_CACHE, w!("BUTTON"), w!("Clear cache"), 0, 0)?,
+            control(parent, CLEAR_SITE_DATA, w!("BUTTON"), w!("Clear cookies/storage"), 0, 0)?,
+            control(parent, TEMPORARY_WINDOW, w!("BUTTON"), w!("Temporary window"), 0, 0)?,
+            control(parent, NETWORK_LOG, w!("BUTTON"), w!("Requests: off"), 0, 0)?,
+        ];
+        for window in settings_buttons { unsafe { ShowWindow(window, SW_HIDE) }; }
         let parent_subclass = Subclass::install(parent, proxy.clone())?;
         let mut control_subclasses = Vec::new();
         for window in std::iter::once(address).chain(std::iter::once(views))
-            .chain([bookmark, bookmarks, history, clear_history, workspace, move_workspace, pin_tab, duplicate_tab, record_history, console_button, console_text, split_button, split_address, split_go])
+            .chain([bookmark, bookmarks, history, clear_history, workspace, move_workspace, pin_tab, duplicate_tab, record_history, console_button, console_text, split_button, split_address, split_go, settings])
+            .chain(settings_buttons)
             .chain(buttons.iter().map(|(window, _)| *window)) {
             control_subclasses.push(Subclass::install(window, proxy.clone())?);
         }
@@ -274,6 +291,7 @@ impl Toolbar {
             workspace, move_workspace, pin_tab, duplicate_tab, record_history,
             console_button, console_text, console_visible: false,
             split_button, split_address, split_go, split_visible: false,
+            settings_visible: false, settings, settings_buttons,
             parent, proxy, strip: BTreeMap::new(),
         })
     }
@@ -291,6 +309,9 @@ impl Toolbar {
             move_window(*button, right, edge, scaled(*logical_width), row_height);
             right -= gap;
         }
+        right -= scaled(80);
+        move_window(self.settings, right, edge, scaled(80), row_height);
+        right -= gap;
         right -= scaled(86);
         move_window(self.split_button, right, edge, scaled(86), row_height);
         right -= gap;
@@ -322,6 +343,14 @@ impl Toolbar {
         }
         move_window(self.status, edge, scaled(165), (width - 2 * edge).max(1), scaled(19));
         let mut top = 189;
+        if self.settings_visible {
+            let available = (width - 2*edge - 3*gap).max(4);
+            let unit = available / 4;
+            for (i, window) in self.settings_buttons.iter().enumerate() {
+                move_window(*window, edge + i as i32 * (unit + gap), scaled(top), unit, row_height);
+            }
+            top += 32;
+        }
         if self.split_visible {
             let go_width = scaled(95);
             move_window(self.split_address, edge, scaled(top), (width - 2*edge - gap - go_width).max(1), row_height);
@@ -333,6 +362,18 @@ impl Toolbar {
             top += 105;
         }
         scaled(top)
+    }
+
+    pub fn toggle_settings(&mut self) {
+        self.settings_visible = !self.settings_visible;
+        set_text(self.settings, if self.settings_visible { "Hide settings" } else { "Settings" });
+        for window in self.settings_buttons {
+            unsafe { ShowWindow(window, if self.settings_visible { SW_SHOWNA } else { SW_HIDE }) };
+        }
+    }
+
+    pub fn set_network_recording(&self, enabled: bool) {
+        set_text(self.settings_buttons[3], if enabled { "Requests: on" } else { "Requests: off" });
     }
 
     pub fn set_split_visible(&mut self, visible: bool) {
