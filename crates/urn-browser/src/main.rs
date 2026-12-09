@@ -7,6 +7,8 @@ mod download_sink;
 #[cfg(any(windows, test))]
 mod workspace;
 #[cfg(any(windows, test))]
+mod split_layout;
+#[cfg(any(windows, test))]
 mod console_log;
 #[cfg(windows)]
 mod browser_model;
