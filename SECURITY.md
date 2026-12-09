@@ -9,3 +9,5 @@ URL session storage is off by default. Setting URN_SESSION_FILE opts into storin
 Search only sends the text after an explicit question-mark prefix to DuckDuckGo; ordinary address input is not silently sent as a search query. Optional filter lists are explicitly supplied locally via URN_ADBLOCK_FILTERS; no list is automatically downloaded.
 
 Report vulnerabilities privately via the repository's security reporting controls where available. Do not include real browsing records or secrets.
+
+URN_LIBRARY_FILE independently opts into plaintext storage of full recent-page and bookmark URLs and titles. Clearing recent pages removes them from the next library snapshot, not all possible filesystem backups or engine storage. The preview does not implement secure erasure or complete private browsing. The download file-sink primitive is test-only until real network integration and OS quarantine are implemented.
