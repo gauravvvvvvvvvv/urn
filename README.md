@@ -10,6 +10,8 @@ Rust-native browser using the separately maintained URN Engine and Servo 0.8.0. 
 - Opt-in URL-only session snapshots, selected-tab restoration and deferred navigation of inactive restored tabs.
 - Compiled feature switches for Servo multiprocess mode and Brave network filtering; runtime configuration remains explicit.
 - Local build and checksum staging, source-level regression tests, and a real native loopback smoke script.
+- Native bookmark toggling (Ctrl+D), bookmark navigation, recent-page list and history clearing, with bounded memory-only storage or opt-in disk persistence.
+- Host download file sink primitive with filename, size, collision and cancellation tests; not connected to a network download stream.
 
 The port is derived from the engine reference host at [1b05ebf](https://github.com/gauravvvvvvvvvv/urn-engine/tree/1b05ebf40cb6e9b26a41c01218734ee962194f6a). New browser code and scripts have not been compiled or exercised on Windows in the remote engineering session. No new upstream security or media capability is claimed as verified.
 
@@ -51,8 +53,16 @@ $env:URN_SESSION_FILE = Join-Path $profileDir "session.txt"
 
 Session restoration stores full eligible URLs in plaintext and does not restore cookies or form data. Remove the environment variable for a session that does not write that file. This does not implement a browser private profile. For a trusted local filtering list, set URN_ADBLOCK_FILTERS to its path.
 
+The new bookmark/history library stores full URLs and titles only if you explicitly set URN_LIBRARY_FILE to a dedicated file in a trusted local directory. Use a different file from URN_SESSION_FILE. Without this option the lists remain in memory. The native verification script uses its own synthetic library and session files under its evidence directory.
+
+```powershell
+$env:URN_LIBRARY_FILE = Join-Path $profileDir "library.txt"
+```
+
+The separately staged [profile-controls branch](https://github.com/gauravvvvvvvvvv/urn/tree/engineering/profile-controls) integrates the experimental persistent site-profile engine and layout zoom; it requires the guarded storage override and is not the baseline browser branch.
+
 ## Release blockers
 
-Actual renderer sandboxing, authenticated handle brokering, CSS masks, full web/media compatibility, persistent isolated site storage, permissions, complete native controls, accessibility, downloads, bookmarks/history UI, developer tools, performance and endurance evidence, dependency audit, and complete licensed distribution remain open. No GitHub Actions or hosted CI. See [third-party notices](THIRD_PARTY_NOTICES.md).
+Actual renderer sandboxing, authenticated handle brokering, CSS masks, full web/media compatibility, persistent isolated site storage, permissions, complete native controls, accessibility, network download integration and quarantine, full bookmark/history management, developer tools, performance and endurance evidence, dependency audit, and complete licensed distribution remain open. No GitHub Actions or hosted CI. See [third-party notices](THIRD_PARTY_NOTICES.md).
 
 MPL-2.0; third-party code retains its original licenses and notices.
