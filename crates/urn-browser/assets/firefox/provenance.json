@@ -1,0 +1,37 @@
+{
+  "repository": "https://github.com/mozilla/gecko-dev",
+  "revision": "5836a062726f715fda621338a17b51aff30d0a8c",
+  "license": "MPL-2.0",
+  "files": [
+    {
+      "name": "back",
+      "path": "browser/themes/shared/icons/back.svg",
+      "blob": "c49e6c1ed24154563e3de64ebdc7de862229d392"
+    },
+    {
+      "name": "forward",
+      "path": "browser/themes/shared/icons/forward.svg",
+      "blob": "8fef9db8f21ec79bebdb1ce6e0aba2ccc1c2db0c"
+    },
+    {
+      "name": "reload",
+      "path": "toolkit/themes/shared/icons/reload.svg",
+      "blob": "efe90f99a857d863d7253271165ee09b31b714c7"
+    },
+    {
+      "name": "close",
+      "path": "toolkit/themes/shared/icons/close.svg",
+      "blob": "85659eeeea3a0ea39d33133f99573ddb1cb0a036"
+    },
+    {
+      "name": "search-glass",
+      "path": "toolkit/themes/shared/icons/search-glass.svg",
+      "blob": "3208646996713478eae7f9422361e0ebba7298d5"
+    },
+    {
+      "name": "plus",
+      "path": "toolkit/themes/shared/icons/plus.svg",
+      "blob": "2cdd0741737308888460ae45dc14f13ffe20476b"
+    }
+  ]
+}

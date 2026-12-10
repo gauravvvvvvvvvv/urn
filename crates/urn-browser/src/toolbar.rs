@@ -379,6 +379,7 @@ unsafe extern "system" fn on_message(
 pub struct Toolbar {
     _parent_subclass: Subclass,
     _control_subclasses: Vec<Subclass>,
+    _icons: Vec<crate::native_icons::ButtonImage>,
     buttons: [(HWND, i32); 8],
     address: HWND,
     views: HWND,
@@ -417,24 +418,24 @@ pub struct Toolbar {
 impl Toolbar {
     pub fn new(parent: HWND, proxy: EventLoopProxy<HostEvent>) -> io::Result<Self> {
         let buttons = [
-            (control(parent, BACK, w!("BUTTON"), w!("Back"), 0, 0)?, 55),
+            (control(parent, BACK, w!("BUTTON"), w!("Back"), 0, 0)?, 74),
             (
                 control(parent, FORWARD, w!("BUTTON"), w!("Forward"), 0, 0)?,
-                68,
+                88,
             ),
             (
                 control(parent, RELOAD, w!("BUTTON"), w!("Reload"), 0, 0)?,
-                62,
+                84,
             ),
-            (control(parent, STOP, w!("BUTTON"), w!("Stop"), 0, 0)?, 50),
+            (control(parent, STOP, w!("BUTTON"), w!("Stop"), 0, 0)?, 68),
             (control(parent, GO, w!("BUTTON"), w!("Go"), 0, 0)?, 45),
             (
                 control(parent, NEW_VIEW, w!("BUTTON"), w!("New tab"), 0, 0)?,
-                83,
+                100,
             ),
             (
                 control(parent, CLOSE_VIEW, w!("BUTTON"), w!("Close tab"), 0, 0)?,
-                95,
+                112,
             ),
             (
                 control(parent, REOPEN_VIEW, w!("BUTTON"), w!("Reopen"), 0, 0)?,
@@ -627,7 +628,17 @@ impl Toolbar {
         {
             control_subclasses.push(Subclass::install(window, proxy.clone())?);
         }
+        let icons = [
+            (buttons[0].0, crate::native_icons::BACK),
+            (buttons[1].0, crate::native_icons::FORWARD),
+            (buttons[2].0, crate::native_icons::RELOAD),
+            (buttons[3].0, crate::native_icons::CLOSE),
+            (buttons[5].0, crate::native_icons::PLUS),
+            (buttons[6].0, crate::native_icons::CLOSE),
+            (search, crate::native_icons::SEARCH),
+        ].into_iter().filter_map(|(button, alpha)| crate::native_icons::ButtonImage::attach(button, alpha)).collect();
         Ok(Self {
+            _icons: icons,
             _parent_subclass: parent_subclass,
             _control_subclasses: control_subclasses,
             buttons,
@@ -694,8 +705,8 @@ impl Toolbar {
             move_window(*button, x, scaled(37), scaled(*logical_width), row_height);
             x += scaled(*logical_width) + gap;
         }
-        move_window(self.search, x, scaled(37), scaled(78), row_height);
-        x += scaled(78) + gap;
+        move_window(self.search, x, scaled(37), scaled(100), row_height);
+        x += scaled(100) + gap;
         move_window(
             self.address,
             x,

@@ -26,6 +26,8 @@ mod split_layout;
 #[cfg(any(windows, test))]
 mod temporary_root;
 #[cfg(windows)]
+mod native_icons;
+#[cfg(windows)]
 mod toolbar;
 #[cfg(windows)]
 mod windows;
