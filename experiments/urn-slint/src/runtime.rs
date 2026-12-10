@@ -12,7 +12,7 @@ pub struct Runtime {
     #[cfg(feature = "owned-download")]
     download: Option<ActiveDownload>,
     #[cfg(feature = "owned-download")]
-    download_log: Vec<String>,
+    download_log: crate::download_log::DownloadLog,
     #[cfg(feature = "owned-download")]
     automatic_receiving: bool,
     #[cfg(feature = "owned-download")]
@@ -48,7 +48,7 @@ impl Runtime {
             #[cfg(feature = "owned-download")]
             download: None,
             #[cfg(feature = "owned-download")]
-            download_log: Vec::new(),
+            download_log: crate::download_log::DownloadLog::default(),
             #[cfg(feature = "owned-download")]
             automatic_receiving: false,
             #[cfg(feature = "owned-download")]
@@ -516,6 +516,20 @@ struct ActiveDownload {
 
 #[cfg(feature = "owned-download")]
 impl Runtime {
+    pub fn attach_download_log(&mut self, w: &crate::MainWindow, log: crate::download_log::DownloadLog) {
+        self.download_log = log;
+        self.refresh_download_log(w);
+    }
+
+    pub fn flush_download_log(&mut self) -> std::io::Result<()> { self.download_log.flush() }
+
+    fn persist_download_log(&mut self, w: &crate::MainWindow) {
+        if let Err(error) = self.flush_download_log() {
+            eprintln!("URN preview download log: {error}");
+            w.set_download_storage_error(true);
+        } else { w.set_download_storage_error(false); }
+    }
+
     pub fn start_download(&mut self, w: &crate::MainWindow, input: &str) {
         use std::sync::{Arc, atomic::{AtomicU64, Ordering}, mpsc};
         if self.download.is_some() || self.automatic_receiving || self.automatic_pending.is_some() { return; }
@@ -587,6 +601,7 @@ impl Runtime {
         if self.download.is_none() && !self.automatic_receiving && self.automatic_pending.is_none() {
             self.download_log.clear();
             self.refresh_download_log(w);
+            self.persist_download_log(w);
             w.set_download_status("No attachment started".into());
         }
     }
@@ -594,15 +609,15 @@ impl Runtime {
     fn refresh_download_log(&self, w: &crate::MainWindow) {
         use slint::{ModelRc, SharedString, VecModel};
         w.set_download_log(ModelRc::new(VecModel::from(
-            self.download_log.iter().map(|entry| SharedString::from(entry.as_str())).collect::<Vec<_>>()
+            self.download_log.entries().iter().map(|entry| SharedString::from(entry.as_str())).collect::<Vec<_>>()
         )));
     }
 
     fn record_download(&mut self, w: &crate::MainWindow, status: String) {
         w.set_download_status(status.as_str().into());
-        self.download_log.insert(0, status);
-        self.download_log.truncate(32);
+        self.download_log.record(&status);
         self.refresh_download_log(w);
+        self.persist_download_log(w);
     }
 
     fn poll_automatic_download(&mut self, w: &crate::MainWindow, controller: &RefCell<BrowserController>) {
@@ -735,10 +750,7 @@ impl Runtime {
         };
         self.download.take(); // joins the existing worker after its terminal report
         w.set_download_active(false);
-        w.set_download_status(status.as_str().into());
-        self.download_log.insert(0, status);
-        self.download_log.truncate(32);
-        self.refresh_download_log(w);
+        self.record_download(w, status);
     }
 
     pub fn shutdown_download(&mut self) {
