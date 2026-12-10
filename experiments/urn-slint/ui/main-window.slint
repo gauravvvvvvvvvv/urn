@@ -353,6 +353,13 @@ export component MainWindow inherits Window {
     in property <bool> record-history: true;
     callback clear-history();
     callback history-recording-changed(bool);
+    in property <bool> downloads-available;
+    in property <bool> download-active;
+    in property <string> download-status: "No attachment started";
+    in property <[string]> download-log;
+    callback start-download(string);
+    callback cancel-download();
+    callback clear-download-log();
     in property <bool> profile-available;
     in property <bool> is-bookmarked;
     in property <int> blocked-requests;
@@ -666,7 +673,7 @@ export component MainWindow inherits Window {
                 x: Math.max(0px, root.width - 248px);
                 y: 44px;
                 width: 232px;
-                height: 280px;
+                height: 316px;
                 Rectangle {
                     background: (ChromeTheme.light ? #ffffff : #171f29);
                     border-color: (ChromeTheme.light ? #b4c4d7 : #344454);
@@ -678,6 +685,7 @@ export component MainWindow inherits Window {
                         ActionButton { label: "New tab"; clicked => { browser-menu.close(); root.new-tab(); } }
                         ActionButton { label: "Reopen closed tab"; clicked => { browser-menu.close(); root.browser-action("reopen"); } }
                         ActionButton { label: "History"; clicked => { browser-menu.close(); history-panel.show(); } }
+                        ActionButton { label: "Downloads"; clicked => { browser-menu.close(); download-panel.show(); } }
                         HorizontalLayout {
                             spacing: 4px;
                             ActionButton { label: "−"; accessible-label: "Zoom out"; clicked => { root.browser-action("zoom-out"); } }
@@ -689,6 +697,90 @@ export component MainWindow inherits Window {
                             clicked => { browser-menu.close(); root.tab-layout-changed(!root.vertical-tabs, root.collapsed-tabs); }
                         }
                         ActionButton { label: root.user-fullscreen ? "Exit fullscreen" : "Fullscreen"; clicked => { browser-menu.close(); root.browser-action("fullscreen"); } }
+                    }
+                }
+            }
+            download-panel := PopupWindow {
+                close-policy: close-on-click-outside;
+                x: Math.max(0px, root.width - 410px);
+                y: 44px;
+                width: Math.min(394px, root.width - 16px);
+                height: Math.min(420px, root.height - 100px);
+                Rectangle {
+                    background: ChromeTheme.light ? #ffffff : #171f29;
+                    border-color: ChromeTheme.light ? #b4c4d7 : #344454;
+                    border-width: 1px;
+                    border-radius: 12px;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Text { text: "Downloads"; font-weight: 650; color: ChromeTheme.light ? #142337 : #eef3fa; }
+                        Text {
+                            text: root.downloads-available ? "Direct fixture attachments only (64 MiB max). Enter an attachment URL, then choose a new file." : "Direct attachments require the owned-download build.";
+                            color: ChromeTheme.light ? #40536a : #a9b8cb;
+                            wrap: word-wrap;
+                        }
+                        Rectangle {
+                            visible: root.downloads-available;
+                            height: root.downloads-available ? 34px : 0px;
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: ChromeTheme.light ? #b4c4d7 : #344454;
+                            download-url := TextInput {
+                                x: 6px;
+                                width: parent.width - 12px;
+                                height: parent.height;
+                                color: ChromeTheme.light ? #142337 : #eef3fa;
+                                single-line: true;
+                                vertical-alignment: center;
+                                accepted => { if !root.download-active { root.start-download(self.text); } }
+                            }
+                            if download-url.text == "" && !download-url.has-focus: Text {
+                                x: 6px;
+                                text: "http://127.0.0.1:8765/attachment";
+                                color: ChromeTheme.light ? #40536a : #a9b8cb;
+                                vertical-alignment: center;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            ActionButton {
+                                label: "Save attachment";
+                                enabled: root.downloads-available && !root.download-active;
+                                clicked => { root.start-download(download-url.text); }
+                            }
+                            ActionButton {
+                                label: "Cancel";
+                                enabled: root.download-active;
+                                clicked => { root.cancel-download(); }
+                            }
+                        }
+                        Text {
+                            text: root.download-status;
+                            color: ChromeTheme.light ? #142337 : #eef3fa;
+                            wrap: word-wrap;
+                        }
+                        ActionButton {
+                            label: "Clear download list";
+                            enabled: !root.download-active && root.download-log.length > 0;
+                            clicked => { root.clear-download-log(); }
+                        }
+                        Flickable {
+                            vertical-stretch: 1;
+                            viewport-width: self.width;
+                            viewport-height: Math.max(self.height, root.download-log.length * 36px);
+                            VerticalLayout {
+                                width: parent.viewport-width;
+                                height: root.download-log.length * 36px;
+                                for entry in root.download-log: Text {
+                                    height: 36px;
+                                    text: entry;
+                                    color: ChromeTheme.light ? #40536a : #a9b8cb;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
                     }
                 }
             }
