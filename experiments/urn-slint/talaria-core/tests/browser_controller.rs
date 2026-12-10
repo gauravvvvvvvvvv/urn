@@ -341,3 +341,21 @@ fn session_restore_keeps_tabs_dormant_and_uses_saved_addresses_literally() {
     assert_eq!(controller.tabs().nth(1).unwrap().state().url(), "");
     assert!(!controller.has_pending_commands());
 }
+
+
+#[test]
+fn pending_document_change_ignores_input_and_other_tabs() {
+    let mut controller = talaria_core::BrowserController::default();
+    let first = controller.active_tab_id();
+    controller.queue_command(talaria_core::BrowserCommand::PointerMoved { x: 10.0, y: 20.0 });
+    assert!(!controller.has_pending_document_change(first));
+    let second = controller.open_tab();
+    controller.queue_command(talaria_core::BrowserCommand::Reload);
+    assert!(controller.has_pending_document_change(second));
+    assert!(!controller.has_pending_document_change(first));
+    controller.queue_command_for(first, talaria_core::BrowserCommand::GoBack);
+    assert!(controller.has_pending_document_change(first));
+    while controller.next_command().is_some() {}
+    assert!(!controller.has_pending_document_change(first));
+    assert!(!controller.has_pending_document_change(second));
+}
