@@ -16,6 +16,8 @@ pub struct Runtime {
     #[cfg(feature = "owned-download")]
     automatic_receiving: bool,
     #[cfg(feature = "owned-download")]
+    automatic_owner: Option<(ViewId, urn_engine::Url)>,
+    #[cfg(feature = "owned-download")]
     automatic_pending: Option<(urn_engine::Url, Vec<u8>, std::time::Instant)>,
     engine: Box<dyn Session>,
     views: HashMap<TabId, ViewId>,
@@ -49,6 +51,8 @@ impl Runtime {
             download_log: Vec::new(),
             #[cfg(feature = "owned-download")]
             automatic_receiving: false,
+            #[cfg(feature = "owned-download")]
+            automatic_owner: None,
             #[cfg(feature = "owned-download")]
             automatic_pending: None,
             engine: Box::new(engine), views: HashMap::new(), zoom: HashMap::new(),
@@ -169,7 +173,7 @@ impl Runtime {
 
     pub fn tick(&mut self, w: &crate::MainWindow, controller: &RefCell<BrowserController>, focused: bool) {
         #[cfg(feature = "owned-download")]
-        { self.poll_download(w); self.poll_automatic_download(w); }
+        { self.poll_download(w); self.poll_automatic_download(w, controller); }
         if let Err(err) = self.step(w, controller, focused) {
             w.set_content_message(format!("Engine bridge: {err}").into());
         }
@@ -534,9 +538,12 @@ impl Runtime {
         }
     }
 
-    pub fn cancel_download(&mut self, w: &crate::MainWindow) {
+    pub fn cancel_download(&mut self, w: &crate::MainWindow, controller: &RefCell<BrowserController>) {
         if self.automatic_receiving || self.automatic_pending.is_some() {
             self.engine.cancel_auto_download();
+            if let Some((view, source)) = self.automatic_owner.take() {
+                self.restore_after_attachment(w, controller, Some(view), &source);
+            }
             self.automatic_receiving = false;
             self.automatic_pending = None;
             w.set_pending_attachment(false);
@@ -577,17 +584,18 @@ impl Runtime {
         self.refresh_download_log(w);
     }
 
-    fn poll_automatic_download(&mut self, w: &crate::MainWindow) {
+    fn poll_automatic_download(&mut self, w: &crate::MainWindow, controller: &RefCell<BrowserController>) {
         use urn_engine::AutoDownloadEvent;
         if self.download.is_some() { return; }
         if let Some((_, _, deadline)) = &self.automatic_pending {
-            if std::time::Instant::now() >= *deadline { self.cancel_download(w); }
+            if std::time::Instant::now() >= *deadline { self.cancel_download(w, controller); }
             return;
         }
         let Ok(event) = self.engine.poll_auto_download() else { return; };
         match event {
             AutoDownloadEvent::Idle => {},
-            AutoDownloadEvent::Receiving { received } => {
+            AutoDownloadEvent::Receiving { view, source, received } => {
+                self.automatic_owner = view.map(|view| (view, source));
                 if !self.automatic_receiving {
                     self.automatic_receiving = true;
                     w.set_download_active(true);
@@ -596,7 +604,9 @@ impl Runtime {
                 }
                 w.set_download_status(format!("Receiving website attachment: {received} bytes.").into());
             }
-            AutoDownloadEvent::Ready { mut source, bytes } => {
+            AutoDownloadEvent::Ready { view, mut source, bytes } => {
+                self.restore_after_attachment(w, controller, view, &source);
+                self.automatic_owner = None;
                 self.automatic_receiving = false;
                 let _ = self.engine.set_auto_download_view(None);
                 source.set_fragment(None);
@@ -608,13 +618,39 @@ impl Runtime {
                 w.set_download_status(status.into());
                 w.invoke_show_downloads();
             }
-            AutoDownloadEvent::Failed => {
+            AutoDownloadEvent::Failed { view, source } => {
+                if let Some(source) = source { self.restore_after_attachment(w, controller, view, &source); }
+                self.automatic_owner = None;
                 self.automatic_receiving = false;
                 w.set_pending_attachment(false);
                 w.set_download_active(false);
                 self.record_download(w, "Website attachment failed; no completed file published.".to_owned());
                 w.invoke_show_downloads();
             }
+        }
+    }
+
+    fn restore_after_attachment(&mut self, w: &crate::MainWindow,
+        controller: &RefCell<BrowserController>, view: Option<ViewId>, source: &urn_engine::Url) {
+        let Some(view) = view else { return; };
+        let Some(tab) = self.views.iter().find_map(|(tab, id)| (*id == view).then_some(*tab)) else { return; };
+        let Some(history) = self.engine.history_snapshot(view) else { return; };
+        let Some(url) = history.entries.get(history.current).cloned() else { return; };
+        let address = if url.as_str() == "about:blank" { String::new() } else { url.to_string() };
+        let mut c = controller.borrow_mut();
+        let Some(state) = c.tabs().find(|t| t.id() == tab).map(|t| t.state()) else { return; };
+        // Do not overwrite a newer navigation or a different tab's address.
+        if c.has_pending_document_change(tab) || (state.url() != source.as_str() && state.url() != address) { return; }
+        self.awaiting_url.remove(&view);
+        self.committed.insert(tab, url);
+        c.handle_event(tab, BrowserEvent::AddressChanged { url: address.clone() });
+        c.handle_event(tab, BrowserEvent::LoadStateChanged {
+            state: if address.is_empty() { LoadState::Idle } else { LoadState::Loaded },
+        });
+        if self.active == Some(tab) {
+            self.frames.invalidate();
+            self.dirty = true;
+            crate::upstream_ui::sync_ui(w, &c);
         }
     }
 
@@ -689,6 +725,7 @@ impl Runtime {
         let _ = self.engine.set_auto_download_view(None);
         self.engine.cancel_auto_download();
         self.automatic_pending = None;
+        self.automatic_owner = None;
         self.automatic_receiving = false;
         self.download.take();
     }
