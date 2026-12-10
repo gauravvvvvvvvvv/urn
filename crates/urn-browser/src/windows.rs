@@ -450,9 +450,16 @@ impl Host {
         let tab = self.views.get(index).ok_or(EngineError::BackendFailed("unknown tab"))?;
         if self.minimized || !self.stable_tabs || self.active == Some(index)
             || tab.chrome.workspace != self.current_workspace || tab.crashed
-            || tab.restore_pending || tab.awaiting_initial_url || tab.status != "Loaded" {
-            return Err(EngineError::BackendFailed("Select a loaded background tab in this workspace"));
+            || (!tab.restore_pending && (tab.awaiting_initial_url || tab.status != "Loaded")) {
+            return Err(EngineError::BackendFailed("Select a loaded or restorable background tab in this workspace"));
         }
+        // An explicit drop is a first-use activation of a lazy restore.
+        // Validate before exposing its surface or changing the previous role.
+        let restore = if tab.restore_pending {
+            let target = tab.url.clone().ok_or(EngineError::BackendFailed("restoring split tab URL"))?;
+            if !RequestPolicy::default().allows_url(&target) { return Err(EngineError::NavigationDenied); }
+            Some(target)
+        } else { None };
         let id = tab.id;
         let window = tab.native_window.clone().ok_or(EngineError::BackendFailed("missing retained surface"))?;
         let address = tab.url.as_ref().map_or("about:blank", Url::as_str).to_owned();
@@ -463,6 +470,16 @@ impl Host {
             self.split_percent, self.panes_swapped).map_err(|_| EngineError::BackendFailed("placing retained split"))?;
         self.engine.resize(id, secondary.ok_or(EngineError::InvalidViewport)?)?;
         self.engine.show_auxiliary(id, true)?;
+        if let Some(target) = restore.as_ref() {
+            if let Err(error) = self.engine.navigate(id, target) {
+                let _ = self.engine.show_auxiliary(id, false);
+                return Err(error);
+            }
+            // The request was accepted. Never issue it again on role release
+            // or a later primary selection, even if role replacement fails.
+            self.views[index].restore_pending = false;
+            self.views[index].status = "Restoring";
+        }
         // Release the previous pane only after the replacement is ready.
         let released = if old.retained_tab {
             if old.composing {
@@ -815,6 +832,9 @@ impl Host {
 
     fn switch_workspace(&mut self, event_loop: &ActiveEventLoop, workspace: usize) -> Result<(), EngineError> {
         if workspace >= crate::workspace::WORKSPACES.len() { return Ok(()); }
+        if workspace != self.current_workspace && self.split.as_ref().is_some_and(|pane| pane.retained_tab) {
+            self.release_split()?;
+        }
         if let Some(index) = self.views.iter().position(|t| t.chrome.workspace == workspace) {
             self.switch_to(index)?;
         } else {
@@ -1388,11 +1408,14 @@ impl Host {
             match event {
                 Event::BackendError(error) => self.toolbar.status(&error.to_string()),
                 Event::View { id, event } => {
+                    let awaiting_restored_url = self.views.iter().any(|tab| tab.id == id
+                        && (tab.restore_pending || tab.awaiting_initial_url));
                     if let Some(pane) = &mut self.split && pane.id == id {
                         match &event {
                             ViewEvent::FrameReady if !pane.occluded && !self.minimized => pane.window.request_redraw(),
                             ViewEvent::CursorChanged(cursor) => set_cursor(&pane.window, *cursor),
                             ViewEvent::UrlChanged(url) if !pane.crashed && RequestPolicy::default().allows_url(url)
+                                && !(pane.retained_tab && awaiting_restored_url && url.as_str() == "about:blank")
                                 && !self.toolbar.split_address_has_focus() => self.toolbar.set_split_address(url.as_str()),
                             ViewEvent::Crashed => {
                                 pane.crashed = true;
