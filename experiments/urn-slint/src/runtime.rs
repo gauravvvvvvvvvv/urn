@@ -16,6 +16,8 @@ pub struct Runtime {
     viewport: Viewport,
     frames: FrameRequests<ViewId>,
     awaiting_url: HashSet<ViewId>,
+    committed: HashMap<TabId, urn_engine::Url>,
+    completed: Vec<(urn_engine::Url, String)>,
     dirty: bool,
     logical: (f32, f32),
 }
@@ -29,7 +31,29 @@ impl Runtime {
             ..Default::default()
         }, viewport)?;
         Ok(Self { engine: Box::new(engine), views: HashMap::new(), zoom: HashMap::new(),
-            active: None, viewport, frames: FrameRequests::default(), awaiting_url: HashSet::new(), dirty: true, logical: (1024., 640.) })
+            active: None, viewport, frames: FrameRequests::default(), awaiting_url: HashSet::new(), committed: HashMap::new(), completed: Vec::new(), dirty: true, logical: (1024., 640.) })
+    }
+
+    /// Seed only validated, previously saved addresses. No network until selection.
+    pub fn restore(&mut self, controller: &BrowserController, snapshot: &crate::session_store::Snapshot) {
+        for (tab, url) in controller.tabs().zip(&snapshot.tabs) {
+            self.committed.insert(tab.id(), url.clone());
+        }
+    }
+
+    pub fn snapshot(&self, controller: &BrowserController, record_history: bool) -> crate::session_store::Snapshot {
+        let blank = urn_engine::Url::parse("about:blank").expect("static URL");
+        let active = controller.tabs().position(|tab| tab.id() == controller.active_tab_id()).unwrap_or(0);
+        crate::session_store::Snapshot {
+            active,
+            tabs: controller.tabs().map(|tab| self.committed.get(&tab.id()).cloned().unwrap_or_else(|| blank.clone())).collect(),
+            tab_metadata: controller.tabs().map(|tab| (0, tab.pinned())).collect(),
+            record_history,
+        }
+    }
+
+    pub fn take_completed(&mut self) -> Vec<(urn_engine::Url, String)> {
+        std::mem::take(&mut self.completed)
     }
 
     fn ensure(&mut self, tab: TabId) -> Result<ViewId, EngineError> {
@@ -129,10 +153,19 @@ impl Runtime {
             if self.active == Some(tab) { self.engine.show(None)?; self.active = None; }
             self.engine.destroy_view(id)?;
             self.views.remove(&tab); self.zoom.remove(&tab); self.awaiting_url.remove(&id);
+            self.committed.remove(&tab);
             self.frames.forget(id);
         }
         let mut changed = false;
+        let new_view = !self.views.contains_key(&active);
         let id = self.ensure(active)?;
+        if new_view {
+            let restored = self.committed.get(&active).filter(|url| url.as_str() != "about:blank").cloned();
+            let queued = c.borrow().pending_navigations().any(|tab| tab == active);
+            if let Some(url) = restored.filter(|_| !queued) {
+                c.borrow_mut().queue_command_for(active, Command::Navigate { url: url.to_string() });
+            }
+        }
         if self.active != Some(active) {
             self.frames.invalidate();
             if let Some(old) = self.active.and_then(|tab| self.views.get(&tab).copied()) {
@@ -169,6 +202,7 @@ impl Runtime {
             }
         }
         let mut frame = None;
+        let mut loaded = Vec::new();
         for event in self.engine.poll() {
             let Event::View { id: source, event } = event else { continue };
             let Some(tab) = self.views.iter().find_map(|(t,v)| (*v == source).then_some(*t)) else { continue };
@@ -179,6 +213,7 @@ impl Runtime {
                     self.awaiting_url.remove(&source);
                     if is_active { self.frames.invalidate(); frame = None; }
                     if !RequestPolicy::controlled_loopback().allows_url(&url) { continue; }
+                    self.committed.insert(tab, url.clone());
                     self.dirty |= is_active;
                     BrowserEvent::AddressChanged { url: if url.as_str() == "about:blank" { String::new() } else { url.to_string() } }
                 }
@@ -189,9 +224,13 @@ impl Runtime {
                         self.frames.invalidate(); frame = None;
                     }
                     self.dirty |= is_active;
+                    if matches!(state, NavigationState::Complete) && !self.awaiting_url.contains(&source) {
+                        if let Some(url) = self.committed.get(&tab) { loaded.push((tab, url.clone())); }
+                    }
                     BrowserEvent::LoadStateChanged { state: match state {
                         NavigationState::Started | NavigationState::HeadParsed => LoadState::Loading,
-                        NavigationState::Complete | NavigationState::Stopped => LoadState::Loaded,
+                        NavigationState::Complete => LoadState::Loaded,
+                        NavigationState::Stopped => LoadState::Idle,
                     } }
                 }
                 ViewEvent::NavigationBlocked | ViewEvent::Crashed => {
@@ -217,6 +256,18 @@ impl Runtime {
             };
             c.borrow_mut().handle_event(tab, event);
             changed = true;
+        }
+        {
+            let controller = c.borrow();
+            for (tab, url) in loaded {
+                if !matches!(url.scheme(), "http" | "https") { continue; }
+                if let Some(state) = controller.tabs().find(|t| t.id() == tab).map(|t| t.state()) {
+                    if matches!(state.load_state(), LoadState::Loaded)
+                        && state.url() == url.as_str() {
+                        self.completed.push((url, state.page_title().to_owned()));
+                    }
+                }
+            }
         }
         if changed { crate::upstream_ui::sync_ui(w, &c.borrow()); }
         let show_page = {
