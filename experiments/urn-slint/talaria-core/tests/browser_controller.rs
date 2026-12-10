@@ -359,3 +359,27 @@ fn pending_document_change_ignores_input_and_other_tabs() {
     assert!(!controller.has_pending_document_change(first));
     assert!(!controller.has_pending_document_change(second));
 }
+
+
+#[test]
+fn deferred_document_command_keeps_fifo_order() {
+    let mut c = BrowserController::default();
+    c.queue_command(BrowserCommand::GoBack);
+    c.queue_command(BrowserCommand::Reload);
+    let first = c.next_command().unwrap();
+    assert!(c.defer_command(first));
+    assert_eq!(command(c.next_command()), Some(BrowserCommand::GoBack));
+    assert_eq!(command(c.next_command()), Some(BrowserCommand::Reload));
+}
+
+#[test]
+fn leading_navigation_does_not_overtake_same_tab_commands() {
+    let mut c = BrowserController::default();
+    let tab = c.active_tab_id();
+    c.queue_command(BrowserCommand::Reload);
+    c.queue_command(BrowserCommand::Navigate { url: "http://127.0.0.1/".into() });
+    assert!(c.take_leading_navigation(tab).is_none());
+    assert_eq!(command(c.next_command()), Some(BrowserCommand::Reload));
+    assert_eq!(c.take_leading_navigation(tab).as_deref(), Some("http://127.0.0.1/"));
+    assert!(!c.has_pending_commands());
+}
