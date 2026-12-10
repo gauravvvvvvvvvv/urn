@@ -80,6 +80,19 @@ pub fn receive_owned(
     limit: u64,
     timeout: Duration,
 ) -> io::Result<PathBuf> {
+    receive_owned_with_progress(owned, id, directory, name, limit, timeout, |_| {})
+}
+
+#[cfg(feature = "owned-download")]
+pub fn receive_owned_with_progress(
+    owned: servo_net::urn_original_stream::OwnedDownload,
+    id: u64,
+    directory: &Path,
+    name: &str,
+    limit: u64,
+    timeout: Duration,
+    mut progress: impl FnMut(u64),
+) -> io::Result<PathBuf> {
     if timeout.is_zero() || timeout > Duration::from_secs(3600) {
         return Err(invalid("invalid download deadline"));
     }
@@ -117,6 +130,7 @@ pub fn receive_owned(
                 count = count
                     .checked_add(bytes.len() as u64)
                     .ok_or_else(|| invalid("byte count overflow"))?;
+                progress(count);
             }
             Ok(Message::End { received }) if started && received == count => {
                 if Instant::now() >= deadline || !owned.begin_publish() {
