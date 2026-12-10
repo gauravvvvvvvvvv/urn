@@ -143,6 +143,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
         let weak = window.as_weak();
         let handle = runtime.clone();
+        window.on_save_pending_attachment(move || {
+            if let Some(w) = weak.upgrade() {
+                if let Ok(mut runtime) = handle.try_borrow_mut() { runtime.save_pending_attachment(&w); }
+            }
+        });
+        let weak = window.as_weak();
+        let handle = runtime.clone();
         window.on_clear_download_log(move || {
             if let Some(w) = weak.upgrade() {
                 if let Ok(mut runtime) = handle.try_borrow_mut() { runtime.clear_download_log(&w); }
