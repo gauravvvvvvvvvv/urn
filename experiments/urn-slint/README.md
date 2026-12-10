@@ -9,11 +9,11 @@ does not replace it. The initial renderer bridge uses software screenshot readba
 no zero-copy GPU or performance claim is made. Normal browsing is intentionally
 unavailable: only literal loopback fixtures are permitted by the address handler
 and engine request policy. The renderer sandbox is not verified, so use only
-controlled fixtures and no sensitive data. Bookmarks and appearance settings are session-only by default; opt in to a separate fixture-only profile with `--preview-profile`.
+controlled fixtures and no sensitive data. Bookmarks, history, tab sessions and appearance are memory-only by default; opt in to a separate fixture-only profile with `--preview-profile`.
 
 ## Windows build and acceptance
 
-Use matching URN Engine daily-driver-integration revision dcc875d069385ddd3bdb6d9b0a730a0337d30c70
+Use matching URN Engine daily-driver-integration revision 5327a2f41475e9cc3c24049695c8a28a19495d25
 or a descendant, with the existing guarded vendor patches applied. Use the same
 MSVC environment and ANGLE runtime as the native preview. The Slint workspace has
 its own dependency resolution; generate and review its lockfile locally.
@@ -27,7 +27,8 @@ cargo build --manifest-path experiments/urn-slint/Cargo.toml -j 1
 
 From another terminal, serve a controlled fixture using Python:
 ```powershell
-python -m http.server 8765 --bind 127.0.0.1 --directory experiments/urn-slint/fixtures
+python experiments/urn-slint/fixtures/server.py --self-test
+python experiments/urn-slint/fixtures/server.py
 ```
 
 Launch the built urn-slint.exe with http://127.0.0.1:8765/ (ensure the pinned
@@ -38,7 +39,7 @@ non-loopback navigation must be rejected. Check that inactive-tab screenshots
 never appear after a tab switch. Repeat after resizing and changing DPI.
 Do not mark the frontend verified before these Windows checks pass.
 
-For opt-in bookmark and appearance persistence:
+For opt-in history, tab session, bookmark and appearance persistence:
 
 ```powershell
 & experiments/urn-slint/target/debug/urn-slint.exe --preview-profile http://127.0.0.1:8765/
@@ -46,10 +47,12 @@ For opt-in bookmark and appearance persistence:
 
 This uses the native browser's existing exclusive atomic writer and bookmark
 library, in a separate `%LOCALAPPDATA%\URN\slint-local-preview` directory.
-Full fixture bookmark URLs and titles are stored in plaintext. Do not use
-sensitive data. History, tabs, cookies and passwords are not restored by this
-flag. A second writer or a malformed stored file is rejected at startup.
-Launch without the flag to use memory-only bookmarks and appearance.
+Full fixture URLs and titles are stored in plaintext. Do not use
+sensitive data. The selected tab, ordering, pinned tabs, visited URLs, history
+recording preference and appearance survive restart. Background restored tabs
+load on first selection; back/forward stacks, page state, cookies and passwords
+are not serialized. A second writer or a malformed stored file is rejected at startup.
+Launch without the flag to use memory-only browser data.
 Verify bookmark creation, removal, restart, theme, gradient, vertical/collapsed
 tabs, simultaneous writer rejection, and default memory-only operation.
 Run the frontend's regression tests with:
@@ -63,7 +66,66 @@ no obsolete frames should appear, and a pending screenshot in an inactive
 tab must not stall the selected tab. These are acceptance requirements,
 not completed Windows results.
 
-Remaining: native GPU texture integration, proper context-menu presentation
-for this frontend, download and permission UI, verified persistent profile,
-security indicator, sandbox and independent real-site compatibility tests.
-The existing native host retains its own implementations and regression tests.
+## History, session and context menu checks
+
+Open fixture A, follow the second-page link, open a second tab, pin one tab,
+and reorder/select tabs. Use History to reopen an entry; pause recording,
+visit a new fixture URL, confirm it was not added, resume, then clear history.
+Restart with the same opt-in flag, verify the selected tab, ordered pinned
+prefix, recorded history and preference. Use a dedicated synthetic profile;
+verify malformed/non-loopback sessions fail closed. Unselected restored tabs
+must not request their pages until selected. Check normal back/forward within
+a live tab; serialized back/forward stacks are not supported.
+
+Right-click a rendered page and use the actual Servo menu, including enabled
+and disabled items, separators, Escape and selection. Repeat in vertical-tab
+mode, after switching pages and across DPI settings. No renderer-supplied
+path or browser-chrome command ID is accepted by the native menu.
+
+## Direct attachment build and checks
+
+Use the existing reviewed combined Servo checkout (pinned upstream revision
+4e136d8ef31b7c4748fbfac606ca463f3efd7537), with the engine's
+`scripts/apply-candidate.py` plan applied and its generated
+`scripts/candidate-cargo.py` Cargo config. Preserve existing guarded IPC
+vendor overrides; do not mix patched and registry Servo package identities.
+Set `$servoSource` and `$servoConfig` to those existing absolute paths. If
+starting with a fresh exact pinned checkout, run apply-candidate dry-run first
+and apply only after review, then generate a new config using candidate-cargo.
+
+```powershell
+$manifest = 'experiments/urn-slint/Cargo.toml'
+cargo metadata --manifest-path $manifest --format-version 1 --filter-platform x86_64-pc-windows-msvc --features owned-download --config $servoConfig | Set-Content -Encoding utf8 slint-metadata.json
+if ($LASTEXITCODE -ne 0) { throw 'Cargo graph resolution failed' }
+python ../urn-engine/scripts/candidate-cargo.py --source $servoSource --metadata slint-metadata.json --frontend-without-devtools
+if ($LASTEXITCODE -ne 0) { throw 'Mixed Servo dependency graph' }
+cargo test --manifest-path $manifest -p urn-slint --features owned-download --config $servoConfig -j 1 -- --test-threads=1
+if ($LASTEXITCODE -ne 0) { throw 'Rust tests failed' }
+cargo build --manifest-path $manifest --features owned-download --config $servoConfig -j 1
+```
+
+Open Downloads from the browser menu. Use the explicit URL field and native
+Save As. Choose a new local NTFS destination; compare `/attachment` with the
+exact bytes `URN synthetic attachment` plus LF and verify its zone marker:
+
+```powershell
+Get-Content -LiteralPath 'C:\\path\\fixture.bin' -Stream Zone.Identifier
+```
+
+Exercise Save As cancellation (no HTTP request), `/slow-attachment` with
+active cancellation, `/truncated-attachment`, `/inline`, `/redirect-attachment`
+and `/oversize-attachment`. These failures must not publish a completed file.
+Existing filenames must not be overwritten. Check byte count, terminal
+status, download list clearing and cancellation/join on normal shutdown.
+Downloads are one job at a time, 64 MiB, explicit HTTP(S) GET, no cookies/auth,
+no redirects, no auto-open; the download list is process-only. Automatic
+renderer-initiated attachment takeover, authenticated downloads and full
+resume semantics remain unsupported. Do not treat this as general downloading.
+
+The fixture server's three Python tests ran successfully in Linux; the
+Windows frontend and Rust tests have not been executed here.
+
+Remaining: automatic download takeover, native GPU texture integration,
+permission UI, verified site-data persistence, renderer confinement and
+independent real-site compatibility tests. The existing native host remains
+available and retains its implementations and regression tests.
