@@ -76,6 +76,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::create_dir_all(&path)?;
         Some(path.join("bookmarks.txt"))
     } else { None };
+    let appearance_file = Rc::new(bookmark_path.as_ref()
+        .map(|path| session_store::AtomicTextFile::open(path.with_file_name("appearance.txt")))
+        .transpose()?);
+    let appearance = match appearance_file.as_ref() {
+        Some(file) => file.read(128)?.map(|text| Appearance::decode(&text)).transpose()?.unwrap_or_default(),
+        None => Appearance::default(),
+    };
     let library = library::Library::open(bookmark_path)?;
     if library.bookmarks().iter().any(|entry| fixture_address(entry.url.as_str()).is_err())
         || !library.history().is_empty() {
@@ -95,16 +102,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(w) = weak.upgrade() { let _ = w.window().with_winit_window(|native| native.drag_window()); }
     });
     window.on_close_window(|| { let _ = slint::quit_event_loop(); });
+    window.global::<ChromeTheme>().set_mode(appearance.mode);
+    window.set_new_tab_gradient(appearance.gradient);
+    window.set_vertical_tabs(appearance.vertical);
+    window.set_collapsed_tabs(appearance.collapsed);
     let weak = window.as_weak();
+    let file = appearance_file.clone();
     window.on_appearance_changed(move |mode, gradient| {
         if let Some(w) = weak.upgrade() {
             w.global::<ChromeTheme>().set_mode(mode);
             w.set_new_tab_gradient(gradient);
+            save_appearance(&w, file.as_ref().as_ref());
         }
     });
     let weak = window.as_weak();
+    let file = appearance_file.clone();
     window.on_tab_layout_changed(move |vertical, collapsed| {
-        if let Some(w) = weak.upgrade() { w.set_vertical_tabs(vertical); w.set_collapsed_tabs(collapsed); w.invoke_reveal_active_tab(); }
+        if let Some(w) = weak.upgrade() { w.set_vertical_tabs(vertical); w.set_collapsed_tabs(collapsed); w.invoke_reveal_active_tab(); save_appearance(&w, file.as_ref().as_ref()); }
     });
     window.set_profile_available(true);
     refresh_bookmarks(&window, &library.borrow());
@@ -173,4 +187,47 @@ fn refresh_bookmarks(w: &MainWindow, library: &library::Library) {
         .map(|entry| BookmarkTile { address: entry.url.as_str().into(), label: entry.label().into(),
             icon: Image::default(), has_icon: false }).collect::<Vec<_>>();
     w.set_bookmarks(ModelRc::new(VecModel::from(entries)));
+}
+
+
+#[cfg(windows)]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Appearance { mode: i32, gradient: bool, vertical: bool, collapsed: bool }
+
+#[cfg(windows)]
+impl Appearance {
+    fn decode(text: &str) -> std::io::Result<Self> {
+        let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid preview appearance");
+        let mut lines = text.split_terminator('\n');
+        if !text.ends_with('\n') || lines.next() != Some("URN-SLINT-APPEARANCE-1") { return Err(invalid()); }
+        let mode = match lines.next() { Some("0") => 0, Some("1") => 1, Some("2") => 2, _ => return Err(invalid()) };
+        let flag = |value: Option<&str>| match value { Some("0") => Ok(false), Some("1") => Ok(true), _ => Err(invalid()) };
+        let result = Self { mode, gradient: flag(lines.next())?, vertical: flag(lines.next())?, collapsed: flag(lines.next())? };
+        if lines.next().is_some() { return Err(invalid()); }
+        Ok(result)
+    }
+    fn encode(&self) -> String {
+        format!("URN-SLINT-APPEARANCE-1\n{}\n{}\n{}\n{}\n", self.mode,
+            u8::from(self.gradient), u8::from(self.vertical), u8::from(self.collapsed))
+    }
+}
+
+#[cfg(windows)]
+fn save_appearance(w: &MainWindow, file: Option<&session_store::AtomicTextFile>) {
+    use slint::ComponentHandle;
+    let Some(file) = file else { return; };
+    let appearance = Appearance { mode: w.global::<ChromeTheme>().get_mode(),
+        gradient: w.get_new_tab_gradient(), vertical: w.get_vertical_tabs(), collapsed: w.get_collapsed_tabs() };
+    if let Err(error) = file.replace(&appearance.encode()) { eprintln!("URN preview appearance storage: {error}"); }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn appearance_rejects_unknown_versions_and_invalid_flags() {
+    let value = Appearance { mode: 2, gradient: true, vertical: true, collapsed: false };
+    assert_eq!(Appearance::decode(&value.encode()).unwrap(), value);
+    for raw in ["URN-SLINT-APPEARANCE-2\n0\n0\n0\n0\n", "URN-SLINT-APPEARANCE-1\n3\n0\n0\n0\n",
+        "URN-SLINT-APPEARANCE-1\n0\n0\n2\n0\n", "URN-SLINT-APPEARANCE-1\n0\n0\n0\n0"] {
+        assert!(Appearance::decode(raw).is_err());
+    }
 }
