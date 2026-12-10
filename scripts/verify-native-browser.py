@@ -9,6 +9,7 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -25,7 +26,7 @@ def sha(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
-def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False, window_controls=False):
+def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False, window_controls=False, chrome_controls=False):
     user = ctypes.WinDLL("user32", use_last_error=True)
     # Explicit ctypes signatures are necessary on x64, especially HWND and LPARAM.
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -73,6 +74,17 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False, wind
     WM_SETTEXT, WM_GETTEXT, WM_COMMAND, WM_CLOSE = 0x000C, 0x000D, 0x0111, 0x0010
     CB_GETCOUNT, CB_GETCURSEL, CB_GETLBTEXT, CB_SETCURSEL = 0x146, 0x147, 0x148, 0x14E
     html = (ROOT.parent/"urn-engine/tests/fixtures/native-browser.html").read_bytes() + b"<script>console.log(\'URN_CONSOLE_\'+(location.pathname===\'/b\'?\'B\':\'A\'))</script>"
+    if chrome_controls:
+        # Real layout viewport changes are reported by JavaScript in each
+        # independent document, not inferred from a toolbar label.
+        html = b"""<!doctype html><title>URN zoom pending</title>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <body><div style="width:200px;height:100px;background:rgb(33,170,121)">Zoom fixture</div>
+        <script>
+        const name = location.pathname === '/b' ? 'B' : 'A';
+        function report() { document.title = 'URN Zoom ' + name + ' ' + innerWidth; }
+        report(); setInterval(report, 100);
+        </script>"""
     counts = {"/a":0,"/b":0}
     counter_lock = threading.Lock()
     class Handler(BaseHTTPRequestHandler):
@@ -276,6 +288,61 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False, wind
     def select(index):
         require(send(control(8),CB_SETCURSEL,index)>=0,"Tab selection failed")
         command(8,1)
+    def zoom_width(name):
+        match = re.search(r"URN Zoom " + name + r" (\d+)", title(parent))
+        return int(match.group(1)) if match else 0
+
+    def verify_chrome_controls():
+        baseline = wait_for("A layout width", lambda: zoom_width("A"))
+        require(baseline > 100, "Invalid initial layout viewport")
+        wait_for("observed origin", lambda: text_of(control(52)) == "Origin: " + base)
+        require(not user.IsWindowVisible(control(15)), "Tools should begin collapsed")
+        painter = wait_for("compact painter", primary_window)
+        compact = rect(painter)
+        command(51)
+        wait_for("expanded tools", lambda: user.IsWindowVisible(control(15)))
+        wait_for("expanded chrome reserves space", lambda: rect(painter)[1] > compact[1])
+        command(51)
+        wait_for("compact tools", lambda: not user.IsWindowVisible(control(15)))
+        wait_for("original painter bounds", lambda: rect(painter) == compact)
+        passed("native_compact_tools_preserve_painter")
+
+        with counter_lock:
+            before = dict(counts)
+        command(49)
+        wait_for("explicit search draft", lambda: text_of(control(9)) == "? ")
+        require(text_of(control(52)) == "Origin: " + base, "Address editing replaced observed origin")
+        send(control(9), 0x0100, 0x1b, 0)  # WM_KEYDOWN / VK_ESCAPE
+        wait_for("escape restores address", lambda: text_of(control(9)) == base + "/a")
+        with counter_lock:
+            require(counts == before, "Search focus or cancellation triggered navigation")
+        passed("native_explicit_search_escape_and_origin")
+
+        require(text_of(control(47)) == "100%", "Initial zoom was not 100%")
+        command(48)
+        wait_for("zoom in label", lambda: text_of(control(47)) == "110%")
+        zoomed = wait_for("actual A layout zoom", lambda: (w if 0 < (w := zoom_width("A")) < baseline else 0))
+        require(zoomed < baseline, "Zoom did not change real layout viewport")
+        command(6)
+        wait_for("new tab selected", lambda: send(control(8), CB_GETCURSEL) == 1)
+        require(text_of(control(47)) == "100%", "New tab inherited another tab's zoom")
+        address(base+"/b")
+        other = wait_for("B layout width", lambda: zoom_width("B"))
+        require(abs(other - baseline) <= 2, "New tab viewport did not reset")
+        select(0)
+        wait_for("A zoom label restored", lambda: text_of(control(47)) == "110%")
+        wait_for("A zoomed layout restored", lambda: abs(zoom_width("A")-zoomed) <= 2)
+        command(47)
+        wait_for("reset label", lambda: text_of(control(47)) == "100%")
+        wait_for("reset layout viewport", lambda: abs(zoom_width("A")-baseline) <= 2)
+        command(46)
+        wait_for("zoom out label", lambda: text_of(control(47)) == "90%")
+        wait_for("zoom out layout", lambda: zoom_width("A") > baseline)
+        select(1)
+        wait_for("B unchanged zoom", lambda: text_of(control(47)) == "100%")
+        wait_for("B unchanged layout", lambda: abs(zoom_width("B")-other) <= 2)
+        passed("native_layout_zoom_independent_tabs")
+
     try:
         with (evidence/"native-host.log").open("w",encoding="utf-8") as log:
             started = time.perf_counter()
@@ -283,6 +350,17 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False, wind
                 stdout=log,stderr=subprocess.STDOUT)
             parent=wait_for("native parent window",own_window)
             measure("startup_window_ms", started)
+            if chrome_controls:
+                verify_chrome_controls()
+                require(user.PostMessageW(parent, WM_CLOSE, 0, 0), "Close message failed")
+                require(proc.wait(timeout=30) == 0, "Native host did not exit cleanly")
+                passed("native_graceful_shutdown")
+                return
+            # The full original suite also exercises physically visible tools.
+            tools = user.GetDlgItem(parent, 51)
+            if tools and not user.IsWindowVisible(control(15)):
+                command(51)
+                wait_for("tools expanded", lambda: user.IsWindowVisible(control(15)))
             page("A")
             wait_for("first tab label",lambda: combo_label(0)=="URN Native A")
             measure("startup_script_title_ms", started)
@@ -656,6 +734,7 @@ def main():
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--stable-tabs", action="store_true", help="Exercise opt-in stable normal host and retained child identity")
     mode.add_argument("--window-controls", action="store_true", help="Exercise resize, minimize, maximize and restore independently")
+    mode.add_argument("--chrome-controls", action="store_true", help="Exercise compact toolbar, search editing, origin display and real layout zoom")
     args = ap.parse_args()
     require(os.name == "nt" and ctypes.sizeof(ctypes.c_void_p) == 8, "Windows x64 Python required")
     exe = args.exe.resolve()
@@ -666,7 +745,7 @@ def main():
         manifest = verify_stage(exe)
         (evidence/"source-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
         native_smoke(exe, evidence, 'response-metadata' in manifest.get('features', []),
-                     args.stable_tabs, args.window_controls)
+                     args.stable_tabs, args.window_controls, args.chrome_controls)
         print("Verification evidence:", evidence)
         print("Controlled fixture verification only; no sandbox or release claim.")
         return 0

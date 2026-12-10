@@ -1306,8 +1306,7 @@ impl Host {
             }
         }
         self.toolbar.set_address(url.as_str());
-        // Do not display the requested destination as a committed origin.
-        self.toolbar.set_origin(None);
+        // The observed origin remains unchanged until Servo reports a new URL.
         self.focus_page()?;
         Ok(())
     }
@@ -1468,7 +1467,7 @@ impl Host {
         self.toolbar
             .set_address(tab.url.as_ref().map_or("about:blank", Url::as_str));
         self.toolbar.status(tab.status);
-        self.toolbar.set_origin(tab.url.as_ref().filter(|_| !tab.awaiting_initial_url && !tab.restore_pending));
+        self.toolbar.set_origin(tab.url.as_ref().filter(|_| !tab.crashed && !tab.awaiting_initial_url && !tab.restore_pending));
         self.toolbar.set_zoom(tab.zoom, !tab.crashed);
         self.toolbar
             .set_history(tab.back && !tab.crashed, tab.forward && !tab.crashed);

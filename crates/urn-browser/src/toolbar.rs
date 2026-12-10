@@ -462,7 +462,7 @@ impl Toolbar {
         let tools = control(parent, TOGGLE_TOOLS, w!("BUTTON"), w!("Tools"), 0, 0)?;
         // An independent read-only native field keeps the committed origin
         // visible even while the editable address bar contains a draft.
-        let origin = control(parent, ORIGIN_LABEL, w!("EDIT"), w!("No web origin"),
+        let origin = control(parent, ORIGIN_LABEL, w!("EDIT"), w!("Origin: No web origin"),
             ES_READONLY as u32 | ES_AUTOHSCROLL as u32, WS_EX_CLIENTEDGE)?;
         let zoom = [
             control(parent, ZOOM_OUT, w!("BUTTON"), w!("-"), 0, 0)?,
@@ -705,40 +705,40 @@ impl Toolbar {
         );
 
         if self.tools_visible {
-        let bookmark_width = scaled(105);
-        let clear_width = scaled(110);
-        let available = (width - 2 * edge - bookmark_width - clear_width - 3 * gap).max(2);
-        let first = available / 2;
-        let y = scaled(69);
-        move_window(self.bookmark, edge, y, bookmark_width, row_height);
-        let bx = edge + bookmark_width + gap;
-        move_window(self.bookmarks, bx, y, first, scaled(220));
-        let hx = bx + first + gap;
-        move_window(self.history, hx, y, available - first, scaled(220));
-        move_window(
-            self.clear_history,
-            width - edge - clear_width,
-            y,
-            clear_width,
-            row_height,
-        );
-        let mut x = edge;
-        for (window, logical_width) in [
-            (self.workspace, 125),
-            (self.move_workspace, 95),
-            (self.pin_tab, 60),
-            (self.duplicate_tab, 86),
-            (self.record_history, 105),
-            (self.console_button, 80),
-        ] {
-            let h = if window == self.workspace {
-                scaled(220)
-            } else {
-                row_height
-            };
-            move_window(window, x, scaled(101), scaled(logical_width), h);
-            x += scaled(logical_width) + gap;
-        }
+            let bookmark_width = scaled(105);
+            let clear_width = scaled(110);
+            let available = (width - 2 * edge - bookmark_width - clear_width - 3 * gap).max(2);
+            let first = available / 2;
+            let y = scaled(69);
+            move_window(self.bookmark, edge, y, bookmark_width, row_height);
+            let bx = edge + bookmark_width + gap;
+            move_window(self.bookmarks, bx, y, first, scaled(220));
+            let hx = bx + first + gap;
+            move_window(self.history, hx, y, available - first, scaled(220));
+            move_window(
+                self.clear_history,
+                width - edge - clear_width,
+                y,
+                clear_width,
+                row_height,
+            );
+            let mut x = edge;
+            for (window, logical_width) in [
+                (self.workspace, 125),
+                (self.move_workspace, 95),
+                (self.pin_tab, 60),
+                (self.duplicate_tab, 86),
+                (self.record_history, 105),
+                (self.console_button, 80),
+            ] {
+                let h = if window == self.workspace {
+                    scaled(220)
+                } else {
+                    row_height
+                };
+                move_window(window, x, scaled(101), scaled(logical_width), h);
+                x += scaled(logical_width) + gap;
+            }
         }
         let status_top = if self.tools_visible { 165 } else { 101 };
         let mut right = width - edge;
@@ -813,7 +813,7 @@ impl Toolbar {
     }
 
     pub fn set_origin(&self, url: Option<&urn_engine::Url>) {
-        set_text(self.origin, &crate::browser_model::committed_origin(url));
+        set_text(self.origin, &format!("Origin: {}", crate::browser_model::committed_origin(url)));
     }
 
     pub fn toggle_settings(&mut self) {
