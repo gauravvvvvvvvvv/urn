@@ -13,7 +13,24 @@ controlled fixtures and no sensitive data. Bookmarks, history, tab sessions and 
 
 ## Windows build and acceptance
 
-Use matching URN Engine daily-driver-integration revision 28e4fc6ed06871b50c854f3731fb92de5f79c697
+Preferred automated local workflow (run from the URN root after dot-sourcing
+`../urn-engine/scripts/enter-windows-dev.ps1`):
+
+```powershell
+python scripts/verify-step1.py --servo-checkout C:\path\to\servo --allow-network
+```
+
+The script creates an isolated worktree at the pinned commit, checks/applies
+the reviewed patch plan, verifies Cargo package identity, builds the combined
+frontend, locates its ANGLE runtime, and runs controller, frontend and engine
+regressions. It writes per-step logs and report.json in `target/step1-evidence`.
+It does not modify or reset the original Servo checkout. Omit --allow-network
+for cached offline builds. A pass certifies automated checks only; the manual
+interactive checklist below remains mandatory.
+
+For manual builds:
+
+Use matching URN Engine daily-driver-integration revision d1e708c42621483dc5d67230c9eb85945d90f6f8
 or a descendant, with the existing guarded vendor patches applied. Use the same
 MSVC environment and ANGLE runtime as the native preview. The Slint workspace has
 its own dependency resolution; generate and review its lockfile locally.
@@ -134,12 +151,16 @@ one server request, exact payload, unchanged committed page/history, cancellatio
 without disk publication, and subsequent successful navigation. The engine
 regression also checks a synthetic session cookie on the original request.
 Automatic capture admits the selected controlled-loopback view only; one job,
-64 MiB, bounded lifetime, no resume or auto-open. The explicit direct-download
-path still has no cookie/auth or redirect support. The download list is
-process-only. Neither path is certified for hostile renderers or general sites.
+64 MiB, bounded lifetime, no resume or auto-open. The original HTTP producer bounds recognized
+attachment bodies before accumulation and propagates premature EOF as an error. The explicit direct-download
+path still has no cookie/auth or redirect support. With --preview-profile, the terminal download list persists in the same
+exclusive atomic profile; without that option it stays in memory. Clear list
+removes records only, not downloaded files. Neither path is certified for hostile renderers or general sites.
 
-The fixture server's three Python tests ran successfully in Linux; the
-Windows frontend and Rust tests have not been executed here.
+The fixture server's three Python tests previously ran successfully in Linux.
+The updated combined patch installer (4 tests) and standalone attachment
+installer (2 tests) passed locally with exact Git blob matches. The Windows
+frontend and Rust tests have not been executed here.
 
 Remaining: Windows compilation/runtime acceptance, unrestricted general-site
 downloads (including resume and larger files), native GPU texture integration,
