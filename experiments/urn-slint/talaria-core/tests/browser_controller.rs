@@ -360,28 +360,41 @@ fn pending_document_change_ignores_input_and_other_tabs() {
     assert!(!controller.has_pending_document_change(second));
 }
 
+
 #[test]
-fn waiting_on_history_import_preserves_navigation_order() {
-    let mut controller = BrowserController::default();
-    controller.queue_command(BrowserCommand::GoBack);
-    controller.queue_command(BrowserCommand::GoForward);
-    assert!(matches!(controller.pending_command().unwrap().command(), BrowserCommand::GoBack));
-    assert!(matches!(controller.pending_command().unwrap().command(), BrowserCommand::GoBack));
-    assert!(matches!(controller.next_command().unwrap().into_command(), BrowserCommand::GoBack));
-    assert!(matches!(controller.next_command().unwrap().into_command(), BrowserCommand::GoForward));
+fn deferred_document_command_keeps_fifo_order() {
+    let mut c = BrowserController::default();
+    c.queue_command(BrowserCommand::GoBack);
+    c.queue_command(BrowserCommand::Reload);
+    let first = c.next_command().unwrap();
+    assert!(c.defer_command(first));
+    assert_eq!(command(c.next_command()), Some(BrowserCommand::GoBack));
+    assert_eq!(command(c.next_command()), Some(BrowserCommand::Reload));
 }
 
 #[test]
-fn initial_navigation_is_taken_only_for_the_selected_new_view() {
+fn leading_navigation_does_not_overtake_same_tab_commands() {
+    let mut c = BrowserController::default();
+    let tab = c.active_tab_id();
+    c.queue_command(BrowserCommand::Reload);
+    c.queue_command(BrowserCommand::Navigate { url: "http://127.0.0.1/".into() });
+    assert!(c.take_leading_navigation(tab).is_none());
+    assert_eq!(command(c.next_command()), Some(BrowserCommand::Reload));
+    assert_eq!(c.take_leading_navigation(tab).as_deref(), Some("http://127.0.0.1/"));
+    assert!(!c.has_pending_commands());
+}
+
+#[test]
+fn initial_navigation_consumes_only_the_requested_tabs_command() {
     let mut controller = BrowserController::default();
     let first = controller.active_tab_id();
     controller.queue_navigation("http://127.0.0.1:8765/first").unwrap();
     let second = controller.open_tab();
     controller.queue_navigation("http://127.0.0.1:8765/second").unwrap();
     assert_eq!(
-        controller.take_initial_navigation(second).as_deref(),
+        controller.take_leading_navigation(second).as_deref(),
         Some("http://127.0.0.1:8765/second")
     );
-    assert_eq!(controller.pending_command().unwrap().tab_id(), first);
-    assert!(controller.take_initial_navigation(second).is_none());
+    assert_eq!(controller.next_command().unwrap().tab_id(), first);
+    assert!(controller.take_leading_navigation(second).is_none());
 }

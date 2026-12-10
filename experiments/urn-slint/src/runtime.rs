@@ -12,7 +12,7 @@ pub struct Runtime {
     #[cfg(feature = "owned-download")]
     download: Option<ActiveDownload>,
     #[cfg(feature = "owned-download")]
-    download_log: Vec<String>,
+    download_log: crate::download_log::DownloadLog,
     #[cfg(feature = "owned-download")]
     automatic_receiving: bool,
     #[cfg(feature = "owned-download")]
@@ -48,7 +48,7 @@ impl Runtime {
             #[cfg(feature = "owned-download")]
             download: None,
             #[cfg(feature = "owned-download")]
-            download_log: Vec::new(),
+            download_log: crate::download_log::DownloadLog::default(),
             #[cfg(feature = "owned-download")]
             automatic_receiving: false,
             #[cfg(feature = "owned-download")]
@@ -218,30 +218,30 @@ impl Runtime {
             self.frames.forget(id);
         }
         let mut changed = false;
-        let id = if let Some(id) = self.views.get(&active).copied() {
-            id
-        } else {
-            let first = c.borrow_mut().take_initial_navigation(active);
-            let address = if let Some(first) = first {
-                self.pending_history.remove(&active);
-                Some(crate::fixture_address(&first).map_err(|_| EngineError::NavigationDenied)?)
-            } else {
-                self.committed.get(&active).cloned()
-                    .filter(|url| url.as_str() != "about:blank" || self.pending_history.contains_key(&active))
-            };
-            // Start the selected document through the builder. Sending a
-            // navigation to a just-created blank view can race registration.
-            if let Some(url) = address {
-                let id = self.create_at(active, viewport, &url)?;
-                if url.as_str() != "about:blank" {
-                    c.borrow_mut().handle_event(active, BrowserEvent::LoadStateChanged { state: LoadState::Loading });
-                }
-                changed = true;
-                id
-            } else {
-                self.ensure(active)?
+        let new_view = !self.views.contains_key(&active);
+        let initial_navigation = if new_view { c.borrow_mut().take_leading_navigation(active) } else { None };
+        if initial_navigation.is_some() { self.pending_history.remove(&active); }
+        let restored = if new_view && initial_navigation.is_none() && !c.borrow().pending_navigations().any(|tab| tab == active) {
+            self.committed.get(&active).cloned()
+                .filter(|url| url.as_str() != "about:blank" || self.pending_history.contains_key(&active))
+        } else { None };
+        // Create the restored current document directly, without inserting
+        // a synthetic initial blank history entry or replaying earlier URLs.
+        let requested = initial_navigation.as_ref().and_then(|url| crate::fixture_address(url).ok());
+        if initial_navigation.is_some() && requested.is_none() {
+            c.borrow_mut().handle_event(active, BrowserEvent::LoadStateChanged {
+                state: LoadState::Failed { message: "Navigation denied".into() },
+            });
+            changed = true;
+        }
+        let id = if let Some(url) = requested.or(restored) {
+            let id = self.create_at(active, viewport, &url)?;
+            if url.as_str() != "about:blank" {
+                c.borrow_mut().handle_event(active, BrowserEvent::LoadStateChanged { state: LoadState::Loading });
             }
-        };
+            changed = true;
+            id
+        } else { self.ensure(active)? };
         if self.active != Some(active) {
             self.frames.invalidate();
             if let Some(old) = self.active.and_then(|tab| self.views.get(&tab).copied()) {
@@ -265,19 +265,17 @@ impl Runtime {
             else { None }
         )?;
         for _ in 0..128 {
-            #[cfg(feature = "url-session-restore")]
-            if c.borrow().pending_command().is_some_and(|queued|
-                self.history_restore_started.contains_key(&queued.tab_id())
-                && matches!(queued.command(), Command::Navigate { .. } | Command::GoBack | Command::GoForward | Command::Reload))
-            {
-                break;
-            }
             let command = c.borrow_mut().next_command();
             let Some(command) = command else { break };
             let tab = command.tab_id();
             if !alive.contains(&tab) { continue; }
+            let changes_document = matches!(command.command(), Command::Navigate { .. } | Command::GoBack | Command::GoForward | Command::Reload);
+            #[cfg(feature = "url-session-restore")]
+            if changes_document && self.history_restore_started.contains_key(&tab) {
+                c.borrow_mut().defer_command(command);
+                break;
+            }
             let action = command.into_command();
-            let changes_document = matches!(&action, Command::Navigate { .. } | Command::GoBack | Command::GoForward | Command::Reload);
             if changes_document { self.pending_history.remove(&tab); }
             let navigation = matches!(&action, Command::Navigate { .. });
             if navigation {
@@ -518,6 +516,20 @@ struct ActiveDownload {
 
 #[cfg(feature = "owned-download")]
 impl Runtime {
+    pub fn attach_download_log(&mut self, w: &crate::MainWindow, log: crate::download_log::DownloadLog) {
+        self.download_log = log;
+        self.refresh_download_log(w);
+    }
+
+    pub fn flush_download_log(&mut self) -> std::io::Result<()> { self.download_log.flush() }
+
+    fn persist_download_log(&mut self, w: &crate::MainWindow) {
+        if let Err(error) = self.flush_download_log() {
+            eprintln!("URN preview download log: {error}");
+            w.set_download_storage_error(true);
+        } else { w.set_download_storage_error(false); }
+    }
+
     pub fn start_download(&mut self, w: &crate::MainWindow, input: &str) {
         use std::sync::{Arc, atomic::{AtomicU64, Ordering}, mpsc};
         if self.download.is_some() || self.automatic_receiving || self.automatic_pending.is_some() { return; }
@@ -589,6 +601,7 @@ impl Runtime {
         if self.download.is_none() && !self.automatic_receiving && self.automatic_pending.is_none() {
             self.download_log.clear();
             self.refresh_download_log(w);
+            self.persist_download_log(w);
             w.set_download_status("No attachment started".into());
         }
     }
@@ -596,15 +609,15 @@ impl Runtime {
     fn refresh_download_log(&self, w: &crate::MainWindow) {
         use slint::{ModelRc, SharedString, VecModel};
         w.set_download_log(ModelRc::new(VecModel::from(
-            self.download_log.iter().map(|entry| SharedString::from(entry.as_str())).collect::<Vec<_>>()
+            self.download_log.entries().iter().map(|entry| SharedString::from(entry.as_str())).collect::<Vec<_>>()
         )));
     }
 
     fn record_download(&mut self, w: &crate::MainWindow, status: String) {
         w.set_download_status(status.as_str().into());
-        self.download_log.insert(0, status);
-        self.download_log.truncate(32);
+        self.download_log.record(&status);
         self.refresh_download_log(w);
+        self.persist_download_log(w);
     }
 
     fn poll_automatic_download(&mut self, w: &crate::MainWindow, controller: &RefCell<BrowserController>) {
@@ -737,10 +750,7 @@ impl Runtime {
         };
         self.download.take(); // joins the existing worker after its terminal report
         w.set_download_active(false);
-        w.set_download_status(status.as_str().into());
-        self.download_log.insert(0, status);
-        self.download_log.truncate(32);
-        self.refresh_download_log(w);
+        self.record_download(w, status);
     }
 
     pub fn shutdown_download(&mut self) {
