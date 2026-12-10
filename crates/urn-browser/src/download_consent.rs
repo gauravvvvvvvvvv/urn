@@ -11,7 +11,7 @@ use urn_engine::Url;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Controls::Dialogs::{
     CommDlgExtendedError, GetSaveFileNameW, OFN_EXPLORER, OFN_HIDEREADONLY, OFN_NOCHANGEDIR,
-    OFN_NODEREFERENCELINKS, OFN_NOOVERWRITEREADONLY, OFN_NOTESTFILECREATE, OFN_PATHMUSTEXIST,
+    OFN_NODEREFERENCELINKS, OFN_NOREADONLYRETURN, OFN_NOTESTFILECREATE, OFN_PATHMUSTEXIST,
     OPENFILENAMEW,
 };
 
@@ -132,7 +132,7 @@ pub(crate) fn choose(owner: HWND, source: &Url) -> io::Result<Option<Destination
         | OFN_NODEREFERENCELINKS
         | OFN_NOTESTFILECREATE
         | OFN_PATHMUSTEXIST
-        | OFN_NOOVERWRITEREADONLY
+        | OFN_NOREADONLYRETURN
         | OFN_HIDEREADONLY;
     if unsafe { GetSaveFileNameW(&mut request) } == 0 {
         let code = unsafe { CommDlgExtendedError() };

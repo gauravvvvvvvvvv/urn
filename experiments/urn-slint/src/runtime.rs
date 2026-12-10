@@ -104,6 +104,13 @@ impl Runtime {
         Ok(id)
     }
 
+    fn create_at(&mut self, tab: TabId, viewport: Viewport, url: &urn_engine::Url) -> Result<ViewId, EngineError> {
+        let id = self.engine.create_view_at(viewport, url)?;
+        self.views.insert(tab, id);
+        if url.as_str() != "about:blank" { self.awaiting_url.insert(id); }
+        Ok(id)
+    }
+
     fn point(&self, x: f32, y: f32) -> Point {
         Point { x: x * self.viewport.width() as f32 / self.logical.0,
             y: y * self.viewport.height() as f32 / self.logical.1 }
@@ -112,6 +119,13 @@ impl Runtime {
     fn execute(&mut self, tab: TabId, command: Command) -> Result<(), EngineError> {
         // Queued input always belongs to the original tab, never the new selection.
         if self.active != Some(tab) && !matches!(&command, Command::Navigate { .. }) { return Ok(()); }
+        if let Command::Navigate { url } = &command {
+            if !self.views.contains_key(&tab) {
+                let url = crate::fixture_address(url).map_err(|_| EngineError::NavigationDenied)?;
+                self.create_at(tab, self.viewport, &url)?;
+                return Ok(());
+            }
+        }
         let id = self.ensure(tab)?;
         match command {
             Command::Navigate { url } => {
@@ -204,23 +218,30 @@ impl Runtime {
             self.frames.forget(id);
         }
         let mut changed = false;
-        let new_view = !self.views.contains_key(&active);
-        let restored = if new_view && !c.borrow().pending_navigations().any(|tab| tab == active) {
-            self.committed.get(&active).cloned()
-                .filter(|url| url.as_str() != "about:blank" || self.pending_history.contains_key(&active))
-        } else { None };
-        // Create the restored current document directly, without inserting
-        // a synthetic initial blank history entry or replaying earlier URLs.
-        let id = if let Some(url) = restored {
-            let id = self.engine.create_view_at(viewport, &url)?;
-            self.views.insert(active, id);
-            if url.as_str() != "about:blank" {
-                self.awaiting_url.insert(id);
-                c.borrow_mut().handle_event(active, BrowserEvent::LoadStateChanged { state: LoadState::Loading });
-            }
-            changed = true;
+        let id = if let Some(id) = self.views.get(&active).copied() {
             id
-        } else { self.ensure(active)? };
+        } else {
+            let first = c.borrow_mut().take_initial_navigation(active);
+            let address = if let Some(first) = first {
+                self.pending_history.remove(&active);
+                Some(crate::fixture_address(&first).map_err(|_| EngineError::NavigationDenied)?)
+            } else {
+                self.committed.get(&active).cloned()
+                    .filter(|url| url.as_str() != "about:blank" || self.pending_history.contains_key(&active))
+            };
+            // Start the selected document through the builder. Sending a
+            // navigation to a just-created blank view can race registration.
+            if let Some(url) = address {
+                let id = self.create_at(active, viewport, &url)?;
+                if url.as_str() != "about:blank" {
+                    c.borrow_mut().handle_event(active, BrowserEvent::LoadStateChanged { state: LoadState::Loading });
+                }
+                changed = true;
+                id
+            } else {
+                self.ensure(active)?
+            }
+        };
         if self.active != Some(active) {
             self.frames.invalidate();
             if let Some(old) = self.active.and_then(|tab| self.views.get(&tab).copied()) {
@@ -244,17 +265,19 @@ impl Runtime {
             else { None }
         )?;
         for _ in 0..128 {
+            #[cfg(feature = "url-session-restore")]
+            if c.borrow().pending_command().is_some_and(|queued|
+                self.history_restore_started.contains_key(&queued.tab_id())
+                && matches!(queued.command(), Command::Navigate { .. } | Command::GoBack | Command::GoForward | Command::Reload))
+            {
+                break;
+            }
             let command = c.borrow_mut().next_command();
             let Some(command) = command else { break };
             let tab = command.tab_id();
             if !alive.contains(&tab) { continue; }
             let action = command.into_command();
             let changes_document = matches!(&action, Command::Navigate { .. } | Command::GoBack | Command::GoForward | Command::Reload);
-            #[cfg(feature = "url-session-restore")]
-            if changes_document && self.history_restore_started.contains_key(&tab) {
-                c.borrow_mut().queue_command_for(tab, action);
-                break;
-            }
             if changes_document { self.pending_history.remove(&tab); }
             let navigation = matches!(&action, Command::Navigate { .. });
             if navigation {

@@ -309,6 +309,12 @@ impl BrowserController {
         self.command_queue.pop_front()
     }
 
+    /// Inspect the next command without changing its order while a host-side
+    /// operation is waiting to finish.
+    pub fn pending_command(&self) -> Option<&TabCommand> {
+        self.command_queue.front()
+    }
+
     pub fn has_pending_commands(&self) -> bool {
         !self.command_queue.is_empty()
     }

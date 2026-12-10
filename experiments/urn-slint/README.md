@@ -13,10 +13,11 @@ controlled fixtures and no sensitive data. Bookmarks, history, tab sessions and 
 
 ## Windows build and acceptance
 
-Use matching URN Engine daily-driver-integration revision 28e4fc6ed06871b50c854f3731fb92de5f79c697
-or a descendant, with the existing guarded vendor patches applied. Use the same
+Use the URN Engine daily-driver-integration revision in the repository's
+`engine.lock` or a descendant, with the existing guarded vendor patches applied. Use the same
 MSVC environment and ANGLE runtime as the native preview. The Slint workspace has
-its own dependency resolution; generate and review its lockfile locally.
+its own checked-in lockfile. Use the reviewed combined configuration for the
+locked integrated build.
 
 From the URN root:
 
@@ -99,16 +100,18 @@ and apply only after review, then generate a new config using candidate-cargo.
 
 ```powershell
 $manifest = 'experiments/urn-slint/Cargo.toml'
-cargo metadata --manifest-path $manifest --format-version 1 --filter-platform x86_64-pc-windows-msvc --features integrated-browser-services --config $servoConfig | Set-Content -Encoding utf8 slint-metadata.json
+cargo metadata --locked --manifest-path $manifest --format-version 1 --filter-platform x86_64-pc-windows-msvc --features integrated-browser-services --config $servoConfig | Set-Content -Encoding utf8 slint-metadata.json
 if ($LASTEXITCODE -ne 0) { throw 'Cargo graph resolution failed' }
 python ../urn-engine/scripts/candidate-cargo.py --source $servoSource --metadata slint-metadata.json --frontend-without-devtools
 if ($LASTEXITCODE -ne 0) { throw 'Mixed Servo dependency graph' }
-cargo test --manifest-path $manifest -p urn-slint --features integrated-browser-services --config $servoConfig -j 1 -- --test-threads=1
+cargo test --locked --manifest-path $manifest -p urn-slint --features integrated-browser-services --config $servoConfig -j 1 -- --nocapture --test-threads=1
 if ($LASTEXITCODE -ne 0) { throw 'Rust tests failed' }
-cargo build --manifest-path $manifest --features integrated-browser-services --config $servoConfig -j 1
+cargo build --locked --manifest-path $manifest --features integrated-browser-services --config $servoConfig -j 1
 ```
 
-Run the engine integration regression against the same combined source graph:
+The frontend test command also runs the sibling engine's browser-services
+regression with the exact graph used to build the frontend. The engine
+regression can run independently against the same combined source graph:
 
 ```powershell
 cargo test --manifest-path ../urn-engine/Cargo.toml -p urn-engine --test integrated_browser_services --features owned-download,url-session-restore --config $servoConfig -j 1 -- --test-threads=1

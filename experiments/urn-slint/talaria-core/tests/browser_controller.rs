@@ -359,3 +359,29 @@ fn pending_document_change_ignores_input_and_other_tabs() {
     assert!(!controller.has_pending_document_change(first));
     assert!(!controller.has_pending_document_change(second));
 }
+
+#[test]
+fn waiting_on_history_import_preserves_navigation_order() {
+    let mut controller = BrowserController::default();
+    controller.queue_command(BrowserCommand::GoBack);
+    controller.queue_command(BrowserCommand::GoForward);
+    assert!(matches!(controller.pending_command().unwrap().command(), BrowserCommand::GoBack));
+    assert!(matches!(controller.pending_command().unwrap().command(), BrowserCommand::GoBack));
+    assert!(matches!(controller.next_command().unwrap().into_command(), BrowserCommand::GoBack));
+    assert!(matches!(controller.next_command().unwrap().into_command(), BrowserCommand::GoForward));
+}
+
+#[test]
+fn initial_navigation_is_taken_only_for_the_selected_new_view() {
+    let mut controller = BrowserController::default();
+    let first = controller.active_tab_id();
+    controller.queue_navigation("http://127.0.0.1:8765/first").unwrap();
+    let second = controller.open_tab();
+    controller.queue_navigation("http://127.0.0.1:8765/second").unwrap();
+    assert_eq!(
+        controller.take_initial_navigation(second).as_deref(),
+        Some("http://127.0.0.1:8765/second")
+    );
+    assert_eq!(controller.pending_command().unwrap().tab_id(), first);
+    assert!(controller.take_initial_navigation(second).is_none());
+}

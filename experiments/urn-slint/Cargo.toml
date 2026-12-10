@@ -30,6 +30,11 @@ urn-engine = { path = "../../../urn-engine/crates/urn-engine", features = ["serv
 [build-dependencies]
 slint-build = "=1.17.1"
 
+[[test]]
+name = "engine-browser-services"
+path = "../../../urn-engine/crates/urn-engine/tests/integrated_browser_services.rs"
+required-features = ["integrated-browser-services"]
+
 [patch.crates-io]
 servo-net = { path = "../../../urn-engine/upstream/vendor/servo-net-0.8.0" }
 servo-constellation = { path = "../../../urn-engine/upstream/vendor/servo-constellation-0.8.0" }
