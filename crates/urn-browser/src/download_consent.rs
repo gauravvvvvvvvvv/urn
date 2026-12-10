@@ -241,6 +241,30 @@ pub(crate) fn start_direct_job(
     engine: &mut dyn urn_engine::Session,
     done: impl FnOnce(DownloadOutcome) + Send + 'static,
 ) -> io::Result<Option<DownloadJob>> {
+    start_direct_job_reporting(owner, source, engine, |_| {}, move |report| {
+        done(match report {
+            DownloadReport::Saved(_) => DownloadOutcome::Saved,
+            DownloadReport::Cancelled => DownloadOutcome::Cancelled,
+            DownloadReport::Failed => DownloadOutcome::Failed,
+        });
+    })
+}
+
+#[cfg(feature = "owned-download")]
+pub(crate) enum DownloadReport {
+    Saved(PathBuf),
+    Cancelled,
+    Failed,
+}
+
+#[cfg(feature = "owned-download")]
+pub(crate) fn start_direct_job_reporting(
+    owner: HWND,
+    source: &Url,
+    engine: &mut dyn urn_engine::Session,
+    progress: impl FnMut(u64) + Send + 'static,
+    done: impl FnOnce(DownloadReport) + Send + 'static,
+) -> io::Result<Option<DownloadJob>> {
     const LIMIT: u64 = 64 * 1024 * 1024;
     let Some(selected) = choose(owner, source)? else {
         return Ok(None);
@@ -255,19 +279,20 @@ pub(crate) fn start_direct_job(
     let worker = std::thread::Builder::new()
         .name("URNDirectDownload".into())
         .spawn(move || {
-            let outcome = match crate::original_fetch_consumer::receive_owned(
+            let outcome = match crate::original_fetch_consumer::receive_owned_with_progress(
                 owned,
                 1,
                 &directory,
                 &name,
                 LIMIT,
                 std::time::Duration::from_secs(600),
+                progress,
             ) {
-                Ok(_) => DownloadOutcome::Saved,
+                Ok(path) => DownloadReport::Saved(path),
                 Err(_) if worker_requested.load(std::sync::atomic::Ordering::Acquire) => {
-                    DownloadOutcome::Cancelled
+                    DownloadReport::Cancelled
                 }
-                Err(_) => DownloadOutcome::Failed,
+                Err(_) => DownloadReport::Failed,
             };
             done(outcome);
         })?;
