@@ -22,6 +22,21 @@ mod session_store;
 #[path = "../../../crates/urn-browser/src/workspace.rs"]
 mod workspace;
 #[cfg(windows)]
+#[path = "../../../crates/urn-browser/src/native_menu.rs"]
+mod native_menu;
+#[cfg(all(windows, feature = "owned-download"))]
+#[path = "../../../crates/urn-browser/src/download_consent.rs"]
+mod download_consent;
+#[cfg(all(windows, feature = "owned-download"))]
+#[path = "../../../crates/urn-browser/src/download_receiver.rs"]
+mod download_receiver;
+#[cfg(all(windows, feature = "owned-download"))]
+#[path = "../../../crates/urn-browser/src/download_sink.rs"]
+mod download_sink;
+#[cfg(all(windows, feature = "owned-download"))]
+#[path = "../../../crates/urn-browser/src/original_fetch_consumer.rs"]
+mod original_fetch_consumer;
+#[cfg(windows)]
 use urn_engine::{RequestPolicy, Url};
 
 #[cfg(windows)]
