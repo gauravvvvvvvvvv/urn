@@ -13,6 +13,10 @@ pub struct Runtime {
     download: Option<ActiveDownload>,
     #[cfg(feature = "owned-download")]
     download_log: Vec<String>,
+    #[cfg(feature = "owned-download")]
+    automatic_receiving: bool,
+    #[cfg(feature = "owned-download")]
+    automatic_pending: Option<(urn_engine::Url, Vec<u8>, std::time::Instant)>,
     engine: Box<dyn Session>,
     views: HashMap<TabId, ViewId>,
     zoom: HashMap<TabId, f32>,
@@ -32,6 +36,7 @@ impl Runtime {
         let engine = start_offscreen(EngineConfig {
             policy: RequestPolicy::controlled_loopback(),
             experimental_multiprocess: true,
+            native_context_menus: true,
             ..Default::default()
         }, viewport)?;
         Ok(Self {
@@ -39,6 +44,10 @@ impl Runtime {
             download: None,
             #[cfg(feature = "owned-download")]
             download_log: Vec::new(),
+            #[cfg(feature = "owned-download")]
+            automatic_receiving: false,
+            #[cfg(feature = "owned-download")]
+            automatic_pending: None,
             engine: Box::new(engine), views: HashMap::new(), zoom: HashMap::new(),
             active: None, viewport, frames: FrameRequests::default(), awaiting_url: HashSet::new(), committed: HashMap::new(), completed: Vec::new(), dirty: true, logical: (1024., 640.) })
     }
@@ -147,7 +156,7 @@ impl Runtime {
 
     pub fn tick(&mut self, w: &crate::MainWindow, controller: &RefCell<BrowserController>, focused: bool) {
         #[cfg(feature = "owned-download")]
-        self.poll_download(w);
+        { self.poll_download(w); self.poll_automatic_download(w); }
         if let Err(err) = self.step(w, controller, focused) {
             w.set_content_message(format!("Engine bridge: {err}").into());
         }
@@ -201,6 +210,11 @@ impl Runtime {
             self.dirty = true;
         }
         self.viewport = viewport;
+        #[cfg(feature = "owned-download")]
+        self.engine.set_auto_download_view(
+            if self.download.is_none() && !self.automatic_receiving && self.automatic_pending.is_none() { Some(id) }
+            else { None }
+        )?;
         for _ in 0..128 {
             let command = c.borrow_mut().next_command();
             let Some(command) = command else { break };
@@ -436,7 +450,7 @@ struct ActiveDownload {
 impl Runtime {
     pub fn start_download(&mut self, w: &crate::MainWindow, input: &str) {
         use std::sync::{Arc, atomic::{AtomicU64, Ordering}, mpsc};
-        if self.download.is_some() { return; }
+        if self.download.is_some() || self.automatic_receiving || self.automatic_pending.is_some() { return; }
         let Ok(source) = crate::fixture_address(input) else {
             w.set_download_status("Enter an absolute loopback HTTP(S) attachment URL.".into());
             return;
@@ -449,6 +463,8 @@ impl Runtime {
             w.set_download_status("Native Save As window unavailable.".into());
             return;
         };
+        if self.engine.set_auto_download_view(None).is_err() { return; }
+        self.engine.cancel_auto_download();
         w.set_download_active(true);
         w.set_download_status("Choose a destination in Save As.".into());
         let received = Arc::new(AtomicU64::new(0));
@@ -476,6 +492,15 @@ impl Runtime {
     }
 
     pub fn cancel_download(&mut self, w: &crate::MainWindow) {
+        if self.automatic_receiving || self.automatic_pending.is_some() {
+            self.engine.cancel_auto_download();
+            self.automatic_receiving = false;
+            self.automatic_pending = None;
+            w.set_pending_attachment(false);
+            w.set_download_active(false);
+            self.record_download(w, "Original attachment discarded; no file published.".to_owned());
+            return;
+        }
         if let Some(active) = self.download.as_mut() {
             if active.cancelling { return; }
             active.cancelling = true;
@@ -488,7 +513,7 @@ impl Runtime {
     }
 
     pub fn clear_download_log(&mut self, w: &crate::MainWindow) {
-        if self.download.is_none() {
+        if self.download.is_none() && !self.automatic_receiving && self.automatic_pending.is_none() {
             self.download_log.clear();
             self.refresh_download_log(w);
             w.set_download_status("No attachment started".into());
@@ -500,6 +525,88 @@ impl Runtime {
         w.set_download_log(ModelRc::new(VecModel::from(
             self.download_log.iter().map(|entry| SharedString::from(entry.as_str())).collect::<Vec<_>>()
         )));
+    }
+
+    fn record_download(&mut self, w: &crate::MainWindow, status: String) {
+        w.set_download_status(status.as_str().into());
+        self.download_log.insert(0, status);
+        self.download_log.truncate(32);
+        self.refresh_download_log(w);
+    }
+
+    fn poll_automatic_download(&mut self, w: &crate::MainWindow) {
+        use urn_engine::AutoDownloadEvent;
+        if self.download.is_some() { return; }
+        if let Some((_, _, deadline)) = &self.automatic_pending {
+            if std::time::Instant::now() >= *deadline { self.cancel_download(w); }
+            return;
+        }
+        let Ok(event) = self.engine.poll_auto_download() else { return; };
+        match event {
+            AutoDownloadEvent::Idle => {},
+            AutoDownloadEvent::Receiving { received } => {
+                if !self.automatic_receiving {
+                    self.automatic_receiving = true;
+                    w.set_download_active(true);
+                    let _ = self.engine.set_auto_download_view(None);
+                    w.invoke_show_downloads();
+                }
+                w.set_download_status(format!("Receiving website attachment: {received} bytes.").into());
+            }
+            AutoDownloadEvent::Ready { mut source, bytes } => {
+                self.automatic_receiving = false;
+                let _ = self.engine.set_auto_download_view(None);
+                source.set_fragment(None);
+                let status = format!("Received {} bytes from {}. Choose Save received attachment.",
+                    bytes.len(), source.origin().ascii_serialization());
+                self.automatic_pending = Some((source, bytes, std::time::Instant::now() + std::time::Duration::from_secs(120)));
+                w.set_download_active(true);
+                w.set_pending_attachment(true);
+                w.set_download_status(status.into());
+                w.invoke_show_downloads();
+            }
+            AutoDownloadEvent::Failed => {
+                self.automatic_receiving = false;
+                w.set_pending_attachment(false);
+                w.set_download_active(false);
+                self.record_download(w, "Website attachment failed; no completed file published.".to_owned());
+                w.invoke_show_downloads();
+            }
+        }
+    }
+
+    pub fn save_pending_attachment(&mut self, w: &crate::MainWindow) {
+        use std::sync::{Arc, atomic::{AtomicU64, Ordering}, mpsc};
+        if self.download.is_some() { return; }
+        let Some(owner) = owner_hwnd(w) else { return; };
+        let Some((source, bytes, deadline)) = self.automatic_pending.take() else { return; };
+        w.set_pending_attachment(false);
+        if std::time::Instant::now() >= deadline {
+            w.set_download_active(false);
+            self.record_download(w, "Attachment consent expired; no file published.".to_owned());
+            return;
+        }
+        let received = Arc::new(AtomicU64::new(0));
+        let progress = received.clone();
+        let (send, done) = mpsc::channel();
+        w.set_download_status("Choose a destination in Save As.".into());
+        let result = crate::download_consent::start_buffered_job_reporting(owner, &source, bytes,
+            move |bytes| progress.store(bytes, Ordering::Relaxed),
+            move |report| { let _ = send.send(report); });
+        match result {
+            Ok(Some(job)) => {
+                self.download = Some(ActiveDownload { job, done, received, displayed_bytes: 0, cancelling: false });
+                w.set_download_status("Saving received attachment.".into());
+            }
+            Ok(None) => {
+                w.set_download_active(false);
+                self.record_download(w, "Save As cancelled; original bytes discarded.".to_owned());
+            }
+            Err(_) => {
+                w.set_download_active(false);
+                self.record_download(w, "Attachment could not be saved; no completed file published.".to_owned());
+            }
+        }
     }
 
     fn poll_download(&mut self, w: &crate::MainWindow) {
@@ -536,6 +643,10 @@ impl Runtime {
 
     pub fn shutdown_download(&mut self) {
         // DownloadJob drop cancels and joins; no detached writer on exit.
+        let _ = self.engine.set_auto_download_view(None);
+        self.engine.cancel_auto_download();
+        self.automatic_pending = None;
+        self.automatic_receiving = false;
         self.download.take();
     }
 }
