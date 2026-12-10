@@ -357,6 +357,7 @@ export component MainWindow inherits Window {
     in property <bool> download-active;
     in property <string> download-status: "No attachment started";
     in property <[string]> download-log;
+    in property <bool> download-storage-error;
     callback start-download(string);
     callback cancel-download();
     in property <bool> pending-attachment;
@@ -757,6 +758,11 @@ export component MainWindow inherits Window {
                                 enabled: root.download-active;
                                 clicked => { root.cancel-download(); }
                             }
+                        }
+                        if root.download-storage-error: Text {
+                            text: "Download history could not be saved. Current list is still available.";
+                            wrap: word-wrap;
+                            color: ChromeTheme.light ? #92400e : #fbbf24;
                         }
                         if root.pending-attachment: ActionButton {
                             label: "Save received attachment";
