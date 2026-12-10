@@ -270,6 +270,29 @@ impl Runtime {
             }
         }
         if changed { crate::upstream_ui::sync_ui(w, &c.borrow()); }
+        // Servo retains the action objects; chrome only presents bounded labels
+        // and resolves the same one-use view/token pair. Never dispatch a page
+        // menu action into a different selected tab or queued navigation.
+        if let Some(prompt) = self.engine.context_menu(id) {
+            let allowed = w.get_web_view_visible() && !self.awaiting_url.contains(&id)
+                && c.borrow().active_tab_id() == active && !c.borrow().has_pending_commands();
+            let selected = if allowed {
+                let displayed = ((logical.0 * native_scale).round().max(1.) as u32,
+                    (logical.1 * native_scale).round().max(1.) as u32);
+                owner_hwnd(w).and_then(|owner| crate::native_menu::choose_in_composited_view(
+                    owner, &prompt, displayed, (viewport.width(), viewport.height())))
+            } else { None };
+            let selected = selected.filter(|_| {
+                let controller = c.borrow();
+                controller.active_tab_id() == active && !controller.has_pending_commands()
+            });
+            self.engine.resolve_context_menu(id, prompt.token, selected)?;
+            // Modal Windows menus can dispatch nested chrome events.
+            // Don't publish a captured frame after a possible selection change.
+            self.frames.invalidate();
+            self.dirty = true;
+            return Ok(());
+        }
         let show_page = {
             let c = c.borrow();
             !c.active_state().url().is_empty() && !matches!(c.active_state().load_state(), LoadState::Failed { .. })
@@ -368,4 +391,15 @@ mod frame_tests {
         assert!(!frames.pending(1));
         assert!(!frames.complete(1));
     }
+}
+
+
+pub(crate) fn owner_hwnd(w: &crate::MainWindow) -> Option<windows_sys::Win32::Foundation::HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    w.window().with_winit_window(|window| {
+        match window.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as windows_sys::Win32::Foundation::HWND),
+            _ => None,
+        }
+    }).flatten()
 }
