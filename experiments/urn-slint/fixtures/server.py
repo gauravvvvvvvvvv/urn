@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent
 ATTACHMENT = 'attachment; filename="fixture.bin"'
 AUTH_PATH = "/fixture-auth/"
 AUTH_COOKIE = "urn_fixture=synthetic"
+STREAM_CHUNKS = {"/slow-attachment": 128, "/large-attachment": 512, "/oversize-attachment": 1025}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -45,7 +46,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        if path not in ("/attachment", "/slow-attachment", "/truncated-attachment", "/inline", "/oversize-attachment"):
+        if path not in STREAM_CHUNKS and path not in ("/attachment", "/truncated-attachment", "/inline"):
             self.send_error(404)
             return
         if self.headers.get("Cookie") or self.headers.get("Authorization"):
@@ -66,10 +67,8 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"partial")
             self.close_connection = True
             return
-        count = 1024 if path == "/slow-attachment" else 1025
+        count = STREAM_CHUNKS[path]
         chunk = b"x" * (64 * 1024)
-        if path == "/slow-attachment":
-            count = 128
         self.send_response(200)
         self.send_header("Content-Disposition", ATTACHMENT)
         self.send_header("Content-Type", "application/octet-stream")
@@ -80,7 +79,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 self.wfile.flush()
                 if path == "/slow-attachment":
-                    time.sleep(0.05)
+                    time.sleep(0.1)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             self.close_connection = True
 
@@ -150,6 +149,15 @@ class Tests(unittest.TestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual(response.getheader("Content-Disposition"), ATTACHMENT)
         self.assertEqual(response.read(), PAYLOAD)
+
+    def test_large_fixture_streams_exact_bytes(self):
+        response = self.get("/large-attachment")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(int(response.getheader("Content-Length")), 32 * 1024 * 1024)
+        block = b"x" * (64 * 1024)
+        for _ in range(512):
+            self.assertEqual(response.read(len(block)), block)
+        self.assertEqual(response.read(1), b"")
 
 
 if __name__ == "__main__":
