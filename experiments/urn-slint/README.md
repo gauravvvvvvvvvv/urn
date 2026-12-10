@@ -9,7 +9,7 @@ does not replace it. The initial renderer bridge uses software screenshot readba
 no zero-copy GPU or performance claim is made. Normal browsing is intentionally
 unavailable: only literal loopback fixtures are permitted by the address handler
 and engine request policy. The renderer sandbox is not verified, so use only
-controlled fixtures and no sensitive data. Bookmarks and settings are session-only.
+controlled fixtures and no sensitive data. Bookmarks and appearance settings are session-only by default; opt in to a separate fixture-only profile with `--preview-profile`.
 
 ## Windows build and acceptance
 
@@ -37,6 +37,31 @@ address suggestions, zoom, keyboard/IME, mouse, bookmarks and themes. A
 non-loopback navigation must be rejected. Check that inactive-tab screenshots
 never appear after a tab switch. Repeat after resizing and changing DPI.
 Do not mark the frontend verified before these Windows checks pass.
+
+For opt-in bookmark and appearance persistence:
+
+```powershell
+& experiments/urn-slint/target/debug/urn-slint.exe --preview-profile http://127.0.0.1:8765/
+```
+
+This uses the native browser's existing exclusive atomic writer and bookmark
+library, in a separate `%LOCALAPPDATA%\URN\slint-local-preview` directory.
+Full fixture bookmark URLs and titles are stored in plaintext. Do not use
+sensitive data. History, tabs, cookies and passwords are not restored by this
+flag. A second writer or a malformed stored file is rejected at startup.
+Launch without the flag to use memory-only bookmarks and appearance.
+Verify bookmark creation, removal, restart, theme, gradient, vertical/collapsed
+tabs, simultaneous writer rejection, and default memory-only operation.
+Run the frontend's regression tests with:
+
+```powershell
+cargo test --manifest-path experiments/urn-slint/Cargo.toml -p urn-slint -j 1
+```
+
+Also switch rapidly between two fixture tabs while resizing and navigating;
+no obsolete frames should appear, and a pending screenshot in an inactive
+tab must not stall the selected tab. These are acceptance requirements,
+not completed Windows results.
 
 Remaining: native GPU texture integration, proper context-menu presentation
 for this frontend, download and permission UI, verified persistent profile,
