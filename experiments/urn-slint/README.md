@@ -13,7 +13,7 @@ controlled fixtures and no sensitive data. Bookmarks, history, tab sessions and 
 
 ## Windows build and acceptance
 
-Use matching URN Engine daily-driver-integration revision 5327a2f41475e9cc3c24049695c8a28a19495d25
+Use matching URN Engine daily-driver-integration revision 28e4fc6ed06871b50c854f3731fb92de5f79c697
 or a descendant, with the existing guarded vendor patches applied. Use the same
 MSVC environment and ANGLE runtime as the native preview. The Slint workspace has
 its own dependency resolution; generate and review its lockfile locally.
@@ -50,8 +50,10 @@ library, in a separate `%LOCALAPPDATA%\URN\slint-local-preview` directory.
 Full fixture URLs and titles are stored in plaintext. Do not use
 sensitive data. The selected tab, ordering, pinned tabs, visited URLs, history
 recording preference and appearance survive restart. Background restored tabs
-load on first selection; back/forward stacks, page state, cookies and passwords
-are not serialized. A second writer or a malformed stored file is rejected at startup.
+load on first selection. With integrated-browser-services, the actual ordered
+Servo URL history (up to 64 entries per tab) and selected index are saved and
+restored as cold history entries. Only the selected entry loads on restoration.
+POST bodies, document state, cookies and passwords are not serialized. A second writer or a malformed stored file is rejected at startup.
 Launch without the flag to use memory-only browser data.
 Verify bookmark creation, removal, restart, theme, gradient, vertical/collapsed
 tabs, simultaneous writer rejection, and default memory-only operation.
@@ -71,18 +73,20 @@ not completed Windows results.
 Open fixture A, follow the second-page link, open a second tab, pin one tab,
 and reorder/select tabs. Use History to reopen an entry; pause recording,
 visit a new fixture URL, confirm it was not added, resume, then clear history.
-Restart with the same opt-in flag, verify the selected tab, ordered pinned
+Restart with --preview-profile alone (without a new URL), verify the selected tab, ordered pinned
 prefix, recorded history and preference. Use a dedicated synthetic profile;
 verify malformed/non-loopback sessions fail closed. Unselected restored tabs
 must not request their pages until selected. Check normal back/forward within
-a live tab; serialized back/forward stacks are not supported.
+a live tab and after restart with integrated-browser-services. The restored
+entries must navigate through Servo's actual joint session history, without
+requesting the non-selected history entries before traversal.
 
 Right-click a rendered page and use the actual Servo menu, including enabled
 and disabled items, separators, Escape and selection. Repeat in vertical-tab
 mode, after switching pages and across DPI settings. No renderer-supplied
 path or browser-chrome command ID is accepted by the native menu.
 
-## Direct attachment build and checks
+## Integrated browser services build and checks
 
 Use the existing reviewed combined Servo checkout (pinned upstream revision
 4e136d8ef31b7c4748fbfac606ca463f3efd7537), with the engine's
@@ -95,13 +99,19 @@ and apply only after review, then generate a new config using candidate-cargo.
 
 ```powershell
 $manifest = 'experiments/urn-slint/Cargo.toml'
-cargo metadata --manifest-path $manifest --format-version 1 --filter-platform x86_64-pc-windows-msvc --features owned-download --config $servoConfig | Set-Content -Encoding utf8 slint-metadata.json
+cargo metadata --manifest-path $manifest --format-version 1 --filter-platform x86_64-pc-windows-msvc --features integrated-browser-services --config $servoConfig | Set-Content -Encoding utf8 slint-metadata.json
 if ($LASTEXITCODE -ne 0) { throw 'Cargo graph resolution failed' }
 python ../urn-engine/scripts/candidate-cargo.py --source $servoSource --metadata slint-metadata.json --frontend-without-devtools
 if ($LASTEXITCODE -ne 0) { throw 'Mixed Servo dependency graph' }
-cargo test --manifest-path $manifest -p urn-slint --features owned-download --config $servoConfig -j 1 -- --test-threads=1
+cargo test --manifest-path $manifest -p urn-slint --features integrated-browser-services --config $servoConfig -j 1 -- --test-threads=1
 if ($LASTEXITCODE -ne 0) { throw 'Rust tests failed' }
-cargo build --manifest-path $manifest --features owned-download --config $servoConfig -j 1
+cargo build --manifest-path $manifest --features integrated-browser-services --config $servoConfig -j 1
+```
+
+Run the engine integration regression against the same combined source graph:
+
+```powershell
+cargo test --manifest-path ../urn-engine/Cargo.toml -p urn-engine --test integrated_browser_services --features owned-download,url-session-restore --config $servoConfig -j 1 -- --test-threads=1
 ```
 
 Open Downloads from the browser menu. Use the explicit URL field and native
@@ -117,15 +127,22 @@ active cancellation, `/truncated-attachment`, `/inline`, `/redirect-attachment`
 and `/oversize-attachment`. These failures must not publish a completed file.
 Existing filenames must not be overwritten. Check byte count, terminal
 status, download list clearing and cancellation/join on normal shutdown.
-Downloads are one job at a time, 64 MiB, explicit HTTP(S) GET, no cookies/auth,
-no redirects, no auto-open; the download list is process-only. Automatic
-renderer-initiated attachment takeover, authenticated downloads and full
-resume semantics remain unsupported. Do not treat this as general downloading.
+Also click the attachment link in the fixture page. The original admitted
+navigation response is diverted before document delivery, buffered in memory,
+and offered for native Save As without issuing a replacement request. Verify
+one server request, exact payload, unchanged committed page/history, cancellation
+without disk publication, and subsequent successful navigation. The engine
+regression also checks a synthetic session cookie on the original request.
+Automatic capture admits the selected controlled-loopback view only; one job,
+64 MiB, bounded lifetime, no resume or auto-open. The explicit direct-download
+path still has no cookie/auth or redirect support. The download list is
+process-only. Neither path is certified for hostile renderers or general sites.
 
 The fixture server's three Python tests ran successfully in Linux; the
 Windows frontend and Rust tests have not been executed here.
 
-Remaining: automatic download takeover, native GPU texture integration,
+Remaining: Windows compilation/runtime acceptance, unrestricted general-site
+downloads (including resume and larger files), native GPU texture integration,
 permission UI, verified site-data persistence, renderer confinement and
 independent real-site compatibility tests. The existing native host remains
 available and retains its implementations and regression tests.
