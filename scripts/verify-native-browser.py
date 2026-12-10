@@ -25,7 +25,7 @@ def sha(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
-def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
+def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False, window_controls=False):
     user = ctypes.WinDLL("user32", use_last_error=True)
     # Explicit ctypes signatures are necessary on x64, especially HWND and LPARAM.
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -287,9 +287,13 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
             wait_for("first tab label",lambda: combo_label(0)=="URN Native A")
             measure("startup_script_title_ms", started)
             passed("staged_native_startup_javascript_title")
-            if not stable_tabs:
+            if window_controls:
                 verify_window_lifecycle()
                 passed("native_resize_minimize_maximize_and_restore")
+                require(user.PostMessageW(parent, WM_CLOSE, 0, 0), "Close message failed")
+                require(proc.wait(timeout=30) == 0, "Native host did not exit cleanly")
+                passed("native_graceful_shutdown")
+                return
             first_hwnd = wait_for("first stable child", primary_window) if stable_tabs else None
             started = time.perf_counter()
             address(base+"/b")
@@ -649,7 +653,9 @@ def verify_stage(exe):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--exe", required=True, type=Path, help="Exact staged browser executable; no rebuild")
-    ap.add_argument("--stable-tabs", action="store_true", help="Exercise opt-in stable normal host and retained child identity")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--stable-tabs", action="store_true", help="Exercise opt-in stable normal host and retained child identity")
+    mode.add_argument("--window-controls", action="store_true", help="Exercise resize, minimize, maximize and restore independently")
     args = ap.parse_args()
     require(os.name == "nt" and ctypes.sizeof(ctypes.c_void_p) == 8, "Windows x64 Python required")
     exe = args.exe.resolve()
@@ -659,7 +665,8 @@ def main():
     try:
         manifest = verify_stage(exe)
         (evidence/"source-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-        native_smoke(exe, evidence, 'response-metadata' in manifest.get('features', []), args.stable_tabs)
+        native_smoke(exe, evidence, 'response-metadata' in manifest.get('features', []),
+                     args.stable_tabs, args.window_controls)
         print("Verification evidence:", evidence)
         print("Controlled fixture verification only; no sandbox or release claim.")
         return 0

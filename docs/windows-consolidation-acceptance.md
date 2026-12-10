@@ -73,7 +73,7 @@ The Windows x64 development build used the `servo-multiprocess` and `brave-conte
 | Web compatibility | Partially working | URN fixture outcomes and upstream WPT outcomes have independent evidence. Real-site compatibility remains unverified. |
 | Install and distribution | Partially working | Local archive creation, SHA-256 integrity, extraction and manifest verification worked. Signed releases and complete distribution inventory remain open. |
 
-The native baseline passed 22 checks. Its JSON is in `target/verification/native-browser-20261210-025336-667531/native-results.json`. The separate window-state check passed during the expanded native run. The browser web fixture result is `target/acceptance/urn-web-platform-extended.json`. The fixture returns exit 1 when a feature fails, and the SVG-to-Canvas pixel assertion failed. The unmodified Servo WPT stream is `target/acceptance/upstream-wpt.jsonl`.
+The native baseline passed 22 checks. Its JSON is in `target/verification/native-browser-20261210-025336-667531/native-results.json`. An expanded run passed window-state transitions and then timed out during bookmark navigation. The window-state check can be run separately with `--window-controls`. The browser web fixture result is `target/acceptance/urn-web-platform-extended.json`. The fixture returns exit 1 when a feature fails, and the SVG-to-Canvas pixel assertion failed. The unmodified Servo WPT stream is `target/acceptance/upstream-wpt.jsonl`.
 
 ## Native capture, package and measurements
 
@@ -92,6 +92,7 @@ $stage = 'target/preview/20261210-022315-639875'
 $exe = "$stage/urn-browser.exe"
 $py = '../../servo-urn-v0.8.0/.venv/Scripts/python.exe'
 python scripts/verify-native-browser.py --exe $exe
+python scripts/verify-native-browser.py --exe $exe --window-controls
 & $py scripts/verify-temporary-supervisor.py --exe $exe
 python scripts/capture-native-preview.py --exe $exe --output target/acceptance/urn-native-rerun.png
 python scripts/verify-web-platform.py --exe $exe --tls-fixture ../../servo-urn-v0.8.0/components/net/tests --output target/acceptance/urn-web-platform-rerun.json
