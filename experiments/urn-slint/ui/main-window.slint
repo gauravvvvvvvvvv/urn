@@ -765,12 +765,12 @@ export component MainWindow inherits Window {
                             enabled: !root.download-active && root.download-log.length > 0;
                             clicked => { root.clear-download-log(); }
                         }
-                        Flickable {
+                        download-list := Flickable {
                             vertical-stretch: 1;
                             viewport-width: self.width;
                             viewport-height: Math.max(self.height, root.download-log.length * 36px);
                             VerticalLayout {
-                                width: parent.viewport-width;
+                                width: download-list.viewport-width;
                                 height: root.download-log.length * 36px;
                                 for entry in root.download-log: Text {
                                     height: 36px;
@@ -815,12 +815,12 @@ export component MainWindow inherits Window {
                             text: "No completed fixture visits";
                             color: ChromeTheme.light ? #40536a : #a9b8cb;
                         }
-                        Flickable {
+                        history-list := Flickable {
                             vertical-stretch: 1;
                             viewport-width: self.width;
                             viewport-height: Math.max(self.height, root.recent-pages.length * 36px);
                             VerticalLayout {
-                                width: parent.viewport-width;
+                                width: history-list.viewport-width;
                                 height: root.recent-pages.length * 36px;
                                 spacing: 2px;
                                 for entry in root.recent-pages: Rectangle {
