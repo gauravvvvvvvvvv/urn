@@ -18,7 +18,9 @@ pack_preview=importlib.util.module_from_spec(spec);spec.loader.exec_module(pack_
 
 
 def install(archive_path,root,expected):
-    if not re.fullmatch('[a-f0-9]{64}',expected):raise ValueError('expected lowercase SHA-256')
+    if not re.fullmatch('[a-fA-F0-9]{64}', expected):
+        raise ValueError('expected a SHA-256 digest')
+    expected = expected.lower()
     root=root.resolve(strict=True)
     if not root.is_dir():raise ValueError('install root must be an existing directory')
     with archive_path.open('rb') as file:
@@ -52,7 +54,7 @@ class Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);stage=pack_preview.Tests().fixture(root);archive=root/'preview.zip'
             h=pack_preview.pack(stage,archive);target=root/'installed';target.mkdir()
-            destination=install(archive,target,h)
+            destination=install(archive,target,h.upper())
             self.assertEqual((destination/'urn-browser.exe').read_bytes(),b'urn-browser.exe')
             with self.assertRaises(FileExistsError):install(archive,target,h)
             with self.assertRaises(ValueError):install(archive,target,'0'*64)

@@ -18,6 +18,7 @@ PATCHES = {
     "servo-net": "servo-net-0.8.0",
     "servo-constellation": "servo-constellation-0.8.0",
     "ipc-channel": "ipc-channel-0.23.1",
+    "servo-storage": "servo-storage-0.8.0",
 }
 FEATURES = ["servo-multiprocess", "brave-content-blocking"]
 
@@ -33,7 +34,7 @@ def git(repo, *args):
     ).strip()
 
 
-def check_engine(persistent, responses):
+def check_engine(features, servo_source):
     pin = tomllib.loads((ROOT / "engine.lock").read_text(encoding="utf-8"))
     require(ENGINE.is_dir(), "Expected the existing sibling urn-engine checkout.")
     revision = git(ENGINE, "rev-parse", "HEAD")
@@ -45,10 +46,11 @@ def check_engine(persistent, responses):
     root_manifest = tomllib.loads((ENGINE / "Cargo.toml").read_text(encoding="utf-8"))
     browser_manifest = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
     patches = dict(PATCHES)
-    if persistent:
-        patches['servo-storage'] = 'servo-storage-0.8.0'
-    if responses:
-        source = ENGINE / 'upstream/vendor/servo-net-0.8.0/fetch/methods.rs'
+    if "response-metadata" in features:
+        if servo_source:
+            source = servo_source / "components/net/fetch/methods.rs"
+        else:
+            source = ENGINE / "upstream/vendor/servo-net-0.8.0/fetch/methods.rs"
         if 'pub mod urn_response_metadata {' not in source.read_text(encoding='utf-8'):
             raise RuntimeError('Apply the reviewed response-metadata patch first')
     for name, directory in patches.items():
@@ -70,7 +72,18 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def build(profile, allow_network, refresh_lock, log, persistent, responses):
+def cargo_options(features, config, allow_network):
+    arguments = []
+    if features:
+        arguments.extend(["--features", ",".join(features)])
+    if config:
+        arguments.extend(["--config", str(config)])
+    if not allow_network:
+        arguments.append("--offline")
+    return arguments
+
+
+def build(profile, allow_network, refresh_lock, log, features, servo_source, config):
     env = os.environ.copy()
     env.setdefault("CARGO_BUILD_JOBS", "1")
     env.setdefault("CARGO_TARGET_DIR", str(ENGINE / "target"))
@@ -85,15 +98,23 @@ def build(profile, allow_network, refresh_lock, log, persistent, responses):
             "Use the pinned Windows x64 MSVC Rust host.")
     require(not env.get("CARGO_BUILD_TARGET") or env["CARGO_BUILD_TARGET"] == "x86_64-pc-windows-msvc",
             "Unexpected CARGO_BUILD_TARGET.")
+    options = cargo_options(features, config, allow_network)
+    if servo_source:
+        metadata = ["cargo", "metadata", "--format-version", "1",
+                    "--filter-platform", "x86_64-pc-windows-msvc", *options]
+        if not fresh and not refresh_lock:
+            metadata.append("--locked")
+        graph = log.with_name(f"{log.stem}-cargo-metadata.json")
+        with graph.open("wb") as stream:
+            subprocess.run(metadata, cwd=ROOT, env=env, stdout=stream, check=True)
+        subprocess.run(
+            [sys.executable, str(ENGINE / "scripts/candidate-cargo.py"),
+             "--source", str(servo_source), "--metadata", str(graph)],
+            cwd=ROOT, env=env, check=True,
+        )
     cmd = ["cargo", "build", "-p", "urn-browser", "--profile", profile,
-           "--message-format=json-render-diagnostics"]
-    if persistent:
-        cmd.extend(["--features", "persistent-profile"])
-    if responses:
-        cmd.extend(["--features", "response-metadata"])
-    if not allow_network:
-        cmd.append("--offline")
-    if not fresh and not refresh_lock:
+           "--message-format=json-render-diagnostics", *options]
+    if servo_source or (not fresh and not refresh_lock):
         cmd.append("--locked")
     print(" ".join(cmd), flush=True)
     exe = angle = None
@@ -122,18 +143,13 @@ def build(profile, allow_network, refresh_lock, log, persistent, responses):
     return exe, angle
 
 
-def test_browser(profile, angle, allow_network, log, persistent, responses):
+def test_browser(profile, angle, allow_network, log, features, config):
     env = os.environ.copy()
     env.setdefault("CARGO_BUILD_JOBS", "1")
     env.setdefault("CARGO_TARGET_DIR", str(ENGINE / "target"))
     env["PATH"] = str(angle) + os.pathsep + env.get("PATH", "")
     cmd = ["cargo", "test", "--locked", "-p", "urn-browser", "--profile", profile]
-    if persistent:
-        cmd.extend(["--features", "persistent-profile"])
-    if responses:
-        cmd.extend(["--features", "response-metadata"])
-    if not allow_network:
-        cmd.append("--offline")
+    cmd.extend(cargo_options(features, config, allow_network))
     print(" ".join(cmd), flush=True)
     with log.open("w", encoding="utf-8") as out:
         proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE,
@@ -146,7 +162,9 @@ def test_browser(profile, angle, allow_network, log, persistent, responses):
         require(proc.wait() == 0, f"Browser unit tests failed; see {log}.")
 
 
-def stage(exe, angle, profile, revision, destination, persistent, responses):
+def stage(exe, angle, profile, revision, destination, features, servo_source):
+    published = destination
+    destination = published.with_name(published.name + "-staging")
     destination.mkdir()
     sources = {
         "urn-browser.exe": exe,
@@ -178,12 +196,16 @@ def stage(exe, angle, profile, revision, destination, persistent, responses):
         "engine_revision": revision,
         "browser_dirty": bool(git(ROOT, "status", "--porcelain")),
         "engine_dirty": bool(git(ENGINE, "status", "--porcelain")),
-        "profile": profile, "features": FEATURES + (["persistent-profile"] if persistent else []) + (["response-metadata"] if responses else []), "sha256": hashes,
+        "profile": profile,
+        "features": FEATURES + features,
+        "servo_source": "local-combined" if servo_source else "registry-with-vendor-overrides",
+        "sha256": hashes,
     }
     (destination / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     for name, checksum in hashes.items():
         require(digest(destination / name) == checksum, f"Staged checksum mismatch: {name}")
-    print(f"Development preview: {destination / 'urn-browser.exe'}", flush=True)
+    destination.rename(published)
+    print(f"Development preview: {published / 'urn-browser.exe'}", flush=True)
 
 
 def main():
@@ -193,17 +215,30 @@ def main():
     parser.add_argument("--refresh-lock", action="store_true", help="Allow Cargo to reconcile a stale browser lockfile.")
     parser.add_argument("--response-metadata", action="store_true", help="Require the reviewed response metadata override.")
     parser.add_argument("--persistent-profile", action="store_true", help="Require the reviewed storage override and build with persistent-profile.")
+    parser.add_argument("--local-debugger", action="store_true", help="Build the controlled local actor experiment.")
+    parser.add_argument("--owned-download", action="store_true", help="Build the host-owned download experiment.")
+    parser.add_argument("--servo-source", type=Path, help="Patched pinned Servo source checkout for combined builds.")
+    parser.add_argument("--servo-config", type=Path, help="Cargo override file generated for --servo-source.")
     parser.add_argument("--test", action="store_true", help="Run locked browser unit tests using the built ANGLE runtime.")
     args = parser.parse_args()
     require(sys.platform == "win32" and sys.maxsize > 2**32, "Use x64 Python on Windows in the existing compiler shell.")
-    revision = check_engine(args.persistent_profile, args.response_metadata)
+    servo_source = args.servo_source.resolve(strict=True) if args.servo_source else None
+    config = args.servo_config.resolve(strict=True) if args.servo_config else None
+    require(bool(servo_source) == bool(config), "Use --servo-source and --servo-config together.")
+    require(not (args.local_debugger or args.owned_download) or servo_source,
+            "Local debugger and owned downloads require the reviewed combined Servo source.")
+    features = [name for name in ("persistent-profile", "response-metadata", "local-debugger", "owned-download")
+                if getattr(args, name.replace("-", "_"))]
+    revision = check_engine(features, servo_source)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     preview = ROOT / "target/preview"
     preview.mkdir(parents=True, exist_ok=True)
-    exe, angle = build(args.profile, args.allow_network, args.refresh_lock, preview / f"{stamp}.log", args.persistent_profile, args.response_metadata)
+    exe, angle = build(args.profile, args.allow_network, args.refresh_lock,
+                       preview / f"{stamp}.log", features, servo_source, config)
     if args.test:
-        test_browser(args.profile, angle, args.allow_network, preview / f"{stamp}-tests.log", args.persistent_profile, args.response_metadata)
-    stage(exe, angle, args.profile, revision, preview / stamp, args.persistent_profile, args.response_metadata)
+        test_browser(args.profile, angle, args.allow_network,
+                     preview / f"{stamp}-tests.log", features, config)
+    stage(exe, angle, args.profile, revision, preview / stamp, features, servo_source)
 
 
 if __name__ == "__main__":
