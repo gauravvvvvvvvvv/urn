@@ -26,6 +26,11 @@ pub fn sync_ui(window: &MainWindow, controller: &BrowserController) {
             .set_fullscreen(state.fullscreen() || window.get_user_fullscreen());
     }
     window.set_page_title(super::safe_title(state.page_title()).into());
+    // The controller may expose the requested address before load completion.
+    // Present its URL scheme and host only; never infer TLS or isolation status.
+    let address = super::fixture_address(state.url()).ok();
+    window.set_site_host(address.as_ref().and_then(|url| url.host_str()).unwrap_or("").into());
+    window.set_site_https(address.as_ref().is_some_and(|url| url.scheme() == "https"));
     if window.get_committed_address() != state.url()
         || window.get_displayed_tab() != controller.active_tab_id().value().to_string()
     {
