@@ -12,6 +12,9 @@ resolver = "3"
 [features]
 default = []
 owned-download = ["urn-engine/owned-download", "dep:servo_net"]
+url-session-restore = ["urn-engine/url-session-restore"]
+# Both require the reviewed combined Servo source graph.
+integrated-browser-services = ["owned-download", "url-session-restore"]
 
 [dependencies]
 slint = { version = "=1.17.1", default-features = false, features = ["backend-winit", "renderer-software", "compat-1-2", "std", "unstable-winit-030"] }
