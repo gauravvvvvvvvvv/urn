@@ -16,6 +16,10 @@ ATTACHMENT = 'attachment; filename="fixture.bin"'
 AUTH_PATH = "/fixture-auth/"
 AUTH_COOKIE = "urn_fixture=synthetic"
 STREAM_CHUNKS = {"/slow-attachment": 128, "/large-attachment": 512, "/oversize-attachment": 1025}
+RESUME_ROUTES = {"/resume-attachment", "/resume-changed", "/resume-bad-range"}
+RESUME_TAG = '"urn-fixture-v1"'
+RESUME_BODY = b"first block\n" * 4096 + b"last block\n" * 4096
+RESUME_SPLIT = len(b"first block\n") * 4096
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -46,11 +50,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        if path not in STREAM_CHUNKS and path not in ("/attachment", "/truncated-attachment", "/inline"):
+        if path not in STREAM_CHUNKS and path not in RESUME_ROUTES and path not in (
+            "/attachment", "/truncated-attachment", "/inline"
+        ):
             self.send_error(404)
             return
         if self.headers.get("Cookie") or self.headers.get("Authorization"):
             self.send_error(403, "Fixture attachments must omit credentials")
+            return
+        if path in RESUME_ROUTES:
+            self.send_resumable(path)
             return
         if path == "/inline":
             self.send_bytes(PAYLOAD, "text/plain")
@@ -79,9 +88,34 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 self.wfile.flush()
                 if path == "/slow-attachment":
-                    time.sleep(0.1)
+                    time.sleep(0.25 if urlsplit(self.path).query.startswith("parallel=") else 0.1)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             self.close_connection = True
+
+    def send_resumable(self, path):
+        requested = self.headers.get("Range")
+        if requested is not None and (
+            requested != f"bytes={RESUME_SPLIT}-" or self.headers.get("If-Range") != RESUME_TAG
+            or self.headers.get("Accept-Encoding") != "identity"
+        ):
+            self.send_error(400, "Unexpected continuation headers")
+            return
+        status = 206 if requested else 200
+        offset = RESUME_SPLIT if requested else 0
+        body = RESUME_BODY[offset:] if requested else RESUME_BODY[:RESUME_SPLIT]
+        self.send_response(status)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Disposition", ATTACHMENT)
+        tag = '"urn-fixture-changed"' if requested and path == "/resume-changed" else RESUME_TAG
+        self.send_header("ETag", tag)
+        self.send_header("Content-Length", str(len(RESUME_BODY) - offset))
+        self.send_header("Connection", "close")
+        if requested:
+            start = offset + 1 if path == "/resume-bad-range" else offset
+            self.send_header("Content-Range", f"bytes {start}-{len(RESUME_BODY)-1}/{len(RESUME_BODY)}")
+        self.end_headers()
+        self.wfile.write(body)
+        self.close_connection = True
 
     def send_bytes(self, body, content_type, disposition=None, *, cookie=None):
         self.send_response(200)
@@ -158,6 +192,18 @@ class Tests(unittest.TestCase):
         for _ in range(512):
             self.assertEqual(response.read(len(block)), block)
         self.assertEqual(response.read(1), b"")
+
+    def test_resumable_fixture_requires_exact_continuation(self):
+        initial = self.get("/resume-attachment")
+        self.assertEqual(initial.getheader("ETag"), RESUME_TAG)
+        with self.assertRaises(http.client.IncompleteRead) as truncated:
+            initial.read()
+        self.assertEqual(truncated.exception.partial, RESUME_BODY[:RESUME_SPLIT])
+        headers = {"Range": f"bytes={RESUME_SPLIT}-", "If-Range": RESUME_TAG}
+        resumed = self.get("/resume-attachment", headers)
+        self.assertEqual(resumed.status, 206)
+        self.assertEqual(resumed.read(), RESUME_BODY[RESUME_SPLIT:])
+        self.assertEqual(self.get("/resume-attachment", {"Range": "bytes=1-"}).status, 400)
 
 
 if __name__ == "__main__":

@@ -229,9 +229,12 @@ pub(crate) struct DownloadJob {
     cancel: JobCancellation,
     worker: Option<std::thread::JoinHandle<()>>,
     requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    filename: String,
 }
 #[cfg(feature = "owned-download")]
 impl DownloadJob {
+    pub(crate) fn filename(&self) -> &str { &self.filename }
+
     pub(crate) fn cancel(&self) -> bool {
         self.requested
             .store(true, std::sync::atomic::Ordering::Release);
@@ -292,6 +295,7 @@ pub(crate) fn start_direct_job_reporting(
     let requested = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let worker_requested = requested.clone();
     let (directory, name) = selected.into_parts();
+    let filename = name.clone();
     let worker = std::thread::Builder::new()
         .name("URNDirectDownload".into())
         .spawn(move || {
@@ -316,6 +320,7 @@ pub(crate) fn start_direct_job_reporting(
         cancel: JobCancellation::Network(cancel),
         worker: Some(worker),
         requested,
+        filename,
     }))
 }
 
@@ -334,6 +339,7 @@ pub(crate) fn start_buffered_job_reporting(
     if bytes.len() as u64 > LIMIT { return Err(invalid("Attachment exceeds preview limit")); }
     let Some(selected) = choose(owner, source)? else { return Ok(None); };
     let (directory, name) = selected.into_parts();
+    let filename = name.clone();
     let state = Arc::new(AtomicU8::new(0)); // live, cancelled, publishing
     let worker_state = state.clone();
     let requested = Arc::new(AtomicBool::new(false));
@@ -357,7 +363,7 @@ pub(crate) fn start_buffered_job_reporting(
             Err(_) => DownloadReport::Failed,
         });
     })?;
-    Ok(Some(DownloadJob { cancel: JobCancellation::Buffered(state), worker: Some(worker), requested }))
+    Ok(Some(DownloadJob { cancel: JobCancellation::Buffered(state), worker: Some(worker), requested, filename }))
 }
 
 #[cfg(test)]

@@ -153,14 +153,34 @@ and offered for native Save As without issuing a replacement request. Verify
 one server request, exact payload, unchanged committed page/history, cancellation
 without disk publication, and subsequent successful navigation. The engine
 regression also checks a synthetic session cookie on the original request.
-Automatic capture admits the selected controlled-loopback view only; one job,
-64 MiB, bounded lifetime, no resume or auto-open. The original HTTP producer bounds recognized
-attachment bodies before accumulation and propagates premature EOF as an error. The explicit direct-download
-path still has no cookie/auth or redirect support. With --preview-profile, the terminal download list persists in the same
+Automatic capture admits one original website attachment from the selected
+controlled-loopback view. That transfer can overlap with up to three direct
+download jobs. Each has its own cancellation control. A transfer is limited to
+64 MiB and a bounded lifetime. The original HTTP producer bounds recognized
+attachment bodies before accumulation and propagates premature EOF as an error.
+
+For a direct download from a loopback fixture, the engine automatically makes
+one continuation request after a connection failure during an identity-encoded
+body. It requires a strong ETag and a known complete length, sends
+`Range` and `If-Range` to the same URL, and accepts only a matching `206`
+that covers the exact remaining bytes. The original Save As choice, cancellation
+control and staging file remain in effect. A changed representation, full
+response, or malformed range fails the job and removes its partial file.
+[HTTP conditional and range requests](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.5)
+
+In the download panel, start one or more direct transfers from
+`/slow-attachment?parallel=1` using distinct filenames. Cancel one row while
+another is running. Verify only the remaining file is published. Enter
+`/resume-attachment` as a direct download URL to exercise the continuation.
+`/resume-changed` and `/resume-bad-range` must leave no final file. Direct
+downloads omit cookies and authorization and reject redirects. Website
+attachments retain the original browser response and never retry it. Resume
+applies only to an interrupted active direct job, with no resume after user
+cancellation or browser restart. With --preview-profile, the terminal download list persists in the same
 exclusive atomic profile; without that option it stays in memory. Clear list
 removes records only, not downloaded files. Neither path is certified for hostile renderers or general sites.
 
-General-site downloads, resume, larger files, native GPU texture integration,
+General-site downloads, resume across sessions, files over 64 MiB, native GPU texture integration,
 permission UI, verified site-data persistence, renderer confinement and real-site
 compatibility remain outside the verified Windows preview. The existing native
 host remains available.

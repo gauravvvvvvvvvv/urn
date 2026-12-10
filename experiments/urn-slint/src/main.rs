@@ -144,10 +144,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
         let weak = window.as_weak();
         let handle = runtime.clone();
-        let tabs = controller.clone();
-        window.on_cancel_download(move || {
+        window.on_cancel_download(move |id| {
             if let Some(w) = weak.upgrade() {
-                if let Ok(mut runtime) = handle.try_borrow_mut() { runtime.cancel_download(&w, &tabs); }
+                if let Ok(mut runtime) = handle.try_borrow_mut() { runtime.cancel_download(&w, id); }
+            }
+        });
+        let weak = window.as_weak();
+        let handle = runtime.clone();
+        let tabs = controller.clone();
+        window.on_discard_website_attachment(move || {
+            if let Some(w) = weak.upgrade() {
+                if let Ok(mut runtime) = handle.try_borrow_mut() { runtime.discard_website_attachment(&w, &tabs); }
             }
         });
         let weak = window.as_weak();

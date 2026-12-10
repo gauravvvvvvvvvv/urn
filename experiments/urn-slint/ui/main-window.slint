@@ -6,6 +6,12 @@ export global ChromeTheme {
     out property <bool> light: mode == 1 || (mode == 0 && system-light);
 }
 
+export struct DownloadRow {
+    id: int,
+    label: string,
+    cancelling: bool,
+}
+
 export struct AddressSuggestion {
     label: string,
     address: string,
@@ -355,11 +361,17 @@ export component MainWindow inherits Window {
     callback history-recording-changed(bool);
     in property <bool> downloads-available;
     in property <bool> download-active;
+    in property <bool> download-start-available;
+    in property <[DownloadRow]> active-downloads;
+    in property <bool> website-attachment-active;
+    in property <bool> website-save-available;
+    in property <string> website-attachment-status;
     in property <string> download-status: "No attachment started";
     in property <[string]> download-log;
     in property <bool> download-storage-error;
     callback start-download(string);
-    callback cancel-download();
+    callback cancel-download(int);
+    callback discard-website-attachment();
     in property <bool> pending-attachment;
     callback save-pending-attachment();
     public function show-downloads() { download-panel.show(); }
@@ -709,7 +721,7 @@ export component MainWindow inherits Window {
                 x: Math.max(0px, root.width - 410px);
                 y: 44px;
                 width: Math.min(394px, root.width - 16px);
-                height: Math.min(420px, root.height - 100px);
+                height: Math.min(520px, root.height - 100px);
                 Rectangle {
                     background: ChromeTheme.light ? #ffffff : #171f29;
                     border-color: ChromeTheme.light ? #b4c4d7 : #344454;
@@ -720,7 +732,7 @@ export component MainWindow inherits Window {
                         spacing: 8px;
                         Text { text: "Downloads"; font-weight: 650; color: ChromeTheme.light ? #142337 : #eef3fa; }
                         Text {
-                            text: root.downloads-available ? "Website attachments are captured from the original response (64 MiB max). You can also enter a direct fixture attachment URL." : "Direct attachments require the owned-download build.";
+                            text: root.downloads-available ? "Enter a loopback attachment URL. Up to three direct downloads can run at once (64 MiB each)." : "Direct attachments require the owned-download build.";
                             color: ChromeTheme.light ? #40536a : #a9b8cb;
                             wrap: word-wrap;
                         }
@@ -737,7 +749,7 @@ export component MainWindow inherits Window {
                                 color: ChromeTheme.light ? #142337 : #eef3fa;
                                 single-line: true;
                                 vertical-alignment: center;
-                                accepted => { if !root.download-active { root.start-download(self.text); } }
+                                accepted => { if root.download-start-available { root.start-download(self.text); } }
                             }
                             if download-url.text == "" && !download-url.has-focus: Text {
                                 x: 6px;
@@ -746,27 +758,15 @@ export component MainWindow inherits Window {
                                 vertical-alignment: center;
                             }
                         }
-                        HorizontalLayout {
-                            spacing: 4px;
-                            ActionButton {
-                                label: "Save attachment";
-                                enabled: root.downloads-available && !root.download-active;
-                                clicked => { root.start-download(download-url.text); }
-                            }
-                            ActionButton {
-                                label: "Cancel";
-                                enabled: root.download-active;
-                                clicked => { root.cancel-download(); }
-                            }
+                        ActionButton {
+                            label: "Save attachment";
+                            enabled: root.download-start-available;
+                            clicked => { root.start-download(download-url.text); }
                         }
                         if root.download-storage-error: Text {
                             text: "Download history could not be saved. Current list is still available.";
                             wrap: word-wrap;
                             color: ChromeTheme.light ? #92400e : #fbbf24;
-                        }
-                        if root.pending-attachment: ActionButton {
-                            label: "Save received attachment";
-                            clicked => { root.save-pending-attachment(); }
                         }
                         Text {
                             text: root.download-status;
@@ -781,10 +781,47 @@ export component MainWindow inherits Window {
                         download-list := Flickable {
                             vertical-stretch: 1;
                             viewport-width: self.width;
-                            viewport-height: Math.max(self.height, root.download-log.length * 36px);
+                            viewport-height: Math.max(self.height, (root.active-downloads.length + root.download-log.length) * 36px
+                                + (root.website-attachment-active ? 76px : 0px));
                             VerticalLayout {
                                 width: download-list.viewport-width;
-                                height: root.download-log.length * 36px;
+                                height: (root.active-downloads.length + root.download-log.length) * 36px
+                                    + (root.website-attachment-active ? 76px : 0px);
+                                if root.website-attachment-active: VerticalLayout {
+                                    height: 76px;
+                                    Text {
+                                        text: root.website-attachment-status;
+                                        color: ChromeTheme.light ? #142337 : #eef3fa;
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 4px;
+                                        if root.pending-attachment: ActionButton {
+                                            label: "Save received attachment";
+                                            enabled: root.website-save-available;
+                                            clicked => { root.save-pending-attachment(); }
+                                        }
+                                        ActionButton {
+                                            label: root.pending-attachment ? "Discard" : "Cancel website download";
+                                            clicked => { root.discard-website-attachment(); }
+                                        }
+                                    }
+                                }
+                                for job in root.active-downloads: HorizontalLayout {
+                                    height: 36px;
+                                    spacing: 6px;
+                                    Text {
+                                        text: job.label;
+                                        color: ChromeTheme.light ? #142337 : #eef3fa;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                    }
+                                    ActionButton {
+                                        label: job.cancelling ? "Finishing…" : "Cancel";
+                                        enabled: !job.cancelling;
+                                        clicked => { root.cancel-download(job.id); }
+                                    }
+                                }
                                 for entry in root.download-log: Text {
                                     height: 36px;
                                     text: entry;

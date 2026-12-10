@@ -5,7 +5,10 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
@@ -87,8 +90,10 @@ impl DownloadSink {
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_nanos();
-        let temporary =
-            directory.join(format!(".urn-download-{}-{nonce}.part", std::process::id()));
+        let sequence = NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed);
+        let temporary = directory.join(format!(
+            ".urn-download-{}-{nonce}-{sequence}.part", std::process::id()
+        ));
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)

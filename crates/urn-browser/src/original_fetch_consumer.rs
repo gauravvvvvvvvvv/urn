@@ -201,6 +201,7 @@ mod tests {
         let server_stop = stop.clone();
         let server = std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(30);
+            let mut held_connection = None;
             while !server_stop.load(Ordering::Acquire) && Instant::now() < deadline {
                 let (mut stream, _) = match listener.accept() {
                     Ok(connection) => connection,
@@ -234,14 +235,11 @@ mod tests {
                     stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Disposition: attachment\r\nCache-Control: public, max-age=3600\r\nContent-Length: 9\r\nConnection: close\r\n\r\nsynthetic").unwrap();
                 } else if path == "/cancel" {
                     stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Disposition: attachment\r\nContent-Length: 4096\r\nConnection: close\r\n\r\npartial").unwrap();
+                    held_connection = Some(stream);
                     seen.store(true, Ordering::Release);
-                    let limit = Instant::now() + Duration::from_secs(10);
-                    while !server_stop.load(Ordering::Acquire) && Instant::now() < limit {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    break;
                 }
             }
+            drop(held_connection);
         });
         let mut session = start_offscreen(
             EngineConfig::default(),
@@ -307,9 +305,19 @@ mod tests {
             cancelled_request.load(Ordering::Acquire),
             "cancel endpoint was not reached"
         );
+        let parallel = session.start_direct_attachment(&url("complete"), 1024, true).unwrap();
+        let directory = root.0.clone();
+        let parallel = std::thread::spawn(move || {
+            receive_owned(parallel, 3, &directory, "parallel.bin", 1024, Duration::from_secs(10))
+        });
         assert!(cancel.cancel());
         let deadline = Instant::now() + Duration::from_secs(2);
         while !worker.is_finished() && Instant::now() < deadline {
+            session.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !parallel.is_finished() && Instant::now() < deadline {
             session.poll();
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -320,10 +328,13 @@ mod tests {
             "cancel did not release receiver promptly"
         );
         assert!(worker.join().unwrap().is_err());
+        assert!(parallel.is_finished(), "cancelling one transfer stopped the parallel transfer");
+        assert_eq!(std::fs::read(parallel.join().unwrap().unwrap()).unwrap(), b"synthetic");
         assert!(!root.0.join("cancelled.bin").exists());
-        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 2);
         session.shutdown();
         println!("URN_OWNED_ATTACHMENT_NATIVE_SINK=PASS");
+        println!("URN_PARALLEL_ATTACHMENT_CANCEL_ISOLATED=PASS");
     }
 
     #[test]
