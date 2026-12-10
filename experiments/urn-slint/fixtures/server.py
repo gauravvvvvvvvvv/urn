@@ -13,6 +13,8 @@ from urllib.parse import urlsplit
 PAYLOAD = b"URN synthetic attachment\n"
 ROOT = Path(__file__).resolve().parent
 ATTACHMENT = 'attachment; filename="fixture.bin"'
+AUTH_PATH = "/fixture-auth/"
+AUTH_COOKIE = "urn_fixture=synthetic"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -23,6 +25,19 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html", "/second.html"):
             name = "second.html" if path == "/second.html" else "index.html"
             self.send_bytes((ROOT / name).read_bytes(), "text/html; charset=utf-8")
+            return
+        if path == AUTH_PATH:
+            body = (b'<!doctype html><title>URN authenticated fixture</title>'
+                    b'<h1>Authenticated fixture</h1><a href="attachment">Download authenticated attachment</a>')
+            self.send_bytes(body, "text/html; charset=utf-8",
+                            cookie=f"{AUTH_COOKIE}; Path={AUTH_PATH}; HttpOnly; SameSite=Strict")
+            return
+        if path == AUTH_PATH + "attachment":
+            cookies = {cookie.strip() for cookie in self.headers.get("Cookie", "").split(";")}
+            if AUTH_COOKIE not in cookies:
+                self.send_error(403, "Synthetic fixture session required")
+                return
+            self.send_bytes(PAYLOAD, "application/octet-stream", ATTACHMENT)
             return
         if path == "/redirect-attachment":
             self.send_response(302)
@@ -69,13 +84,15 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             self.close_connection = True
 
-    def send_bytes(self, body, content_type, disposition=None):
+    def send_bytes(self, body, content_type, disposition=None, *, cookie=None):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         if disposition:
             self.send_header("Content-Disposition", disposition)
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
         self.end_headers()
         self.wfile.write(body)
 
@@ -120,6 +137,19 @@ class Tests(unittest.TestCase):
         for headers in ({"Cookie": "synthetic=1"}, {"Authorization": "synthetic"}):
             self.assertEqual(self.get("/attachment", headers).status, 403)
         self.assertEqual(self.get("/../../private").status, 404)
+
+    def test_authenticated_attachment_requires_fixture_session(self):
+        attachment = AUTH_PATH + "attachment"
+        self.assertEqual(self.get(attachment).status, 403)
+        landing = self.get(AUTH_PATH)
+        self.assertEqual(landing.status, 200)
+        cookie, _, attributes = landing.getheader("Set-Cookie").partition(";")
+        self.assertIn(f"Path={AUTH_PATH}", attributes)
+        landing.read()
+        response = self.get(attachment, {"Cookie": cookie})
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.getheader("Content-Disposition"), ATTACHMENT)
+        self.assertEqual(response.read(), PAYLOAD)
 
 
 if __name__ == "__main__":
