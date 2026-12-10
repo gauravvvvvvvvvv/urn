@@ -54,7 +54,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use talaria_core::BrowserController;
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--content-process") {
-        urn_engine::run_content_process(args.get(2).ok_or("missing content process token")?.clone());
+        if args.len() != 3 || args[2].is_empty() { return Err("Invalid content process bootstrap".into()); }
+        urn_engine::run_content_process(args[2].clone());
         return Ok(());
     }
     let mut persistent = false;
@@ -83,17 +84,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(file) => file.read(128)?.map(|text| Appearance::decode(&text)).transpose()?.unwrap_or_default(),
         None => Appearance::default(),
     };
+    let store = bookmark_path.as_ref().map(|path| session_store::SessionStore::open(path.with_file_name("session.txt"))).transpose()?;
+    let snapshot = store.as_ref().and_then(|store| store.initial()).cloned();
+    if let Some(snapshot) = &snapshot { validate_preview_session(snapshot)?; }
+    let record_history = Rc::new(Cell::new(snapshot.as_ref().map_or(true, |s| s.record_history)));
+    let store = Rc::new(RefCell::new(store));
     let library = library::Library::open(bookmark_path)?;
-    if library.bookmarks().iter().any(|entry| fixture_address(entry.url.as_str()).is_err())
-        || !library.history().is_empty() {
-        return Err("Preview profile contains non-fixture data or unexpected history".into());
+    if library.bookmarks().iter().chain(library.history()).any(|entry| fixture_address(entry.url.as_str()).is_err()) {
+        return Err("Preview profile contains non-fixture data".into());
     }
     let library = Rc::new(RefCell::new(library));
     slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into()).select()?;
     let window = MainWindow::new()?;
-    let controller = Rc::new(RefCell::new(BrowserController::default()));
+    let mut restored = BrowserController::default();
+    if let Some(snapshot) = &snapshot {
+        let addresses = snapshot.tabs.iter().map(ToString::to_string).collect::<Vec<_>>();
+        restored = BrowserController::from_session(&addresses, snapshot.active);
+        for (index, (_, pinned)) in snapshot.tab_metadata.iter().enumerate() {
+            if *pinned { restored.toggle_tab_pin(index); }
+        }
+    }
+    let controller = Rc::new(RefCell::new(restored));
     let focused = Rc::new(Cell::new(false));
-    let runtime = Rc::new(RefCell::new(runtime::Runtime::new()?));
+    let mut engine_runtime = runtime::Runtime::new()?;
+    if let Some(snapshot) = &snapshot { engine_runtime.restore(&controller.borrow(), snapshot); }
+    let runtime = Rc::new(RefCell::new(engine_runtime));
     upstream_ui::connect_ui_callbacks(&window, controller.clone(), focused.clone());
     upstream_ui::connect_native_keyboard_input(&window, controller.clone(), focused.clone());
 
@@ -122,6 +137,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     window.set_profile_available(true);
     refresh_bookmarks(&window, &library.borrow());
+    refresh_history(&window, &library.borrow());
+    window.set_record_history(record_history.get());
+    let weak = window.as_weak();
+    let history = library.clone();
+    window.on_clear_history(move || {
+        if let Some(w) = weak.upgrade() {
+            let mut library = history.borrow_mut();
+            library.clear_history();
+            if let Err(error) = library.flush() { eprintln!("URN preview history storage: {error}"); }
+            refresh_history(&w, &library);
+        }
+    });
+    let weak = window.as_weak();
+    let recording = record_history.clone();
+    window.on_history_recording_changed(move |enabled| {
+        recording.set(enabled);
+        if let Some(w) = weak.upgrade() { w.set_record_history(enabled); }
+    });
     let weak = window.as_weak();
     let bookmarks = library.clone();
     window.on_toggle_bookmark(move || {
@@ -155,10 +188,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     upstream_ui::sync_ui(&window, &controller.borrow());
     let timer = Timer::default();
     let weak = window.as_weak();
+    let tick_runtime = runtime.clone();
+    let tick_controller = controller.clone();
+    let tick_library = library.clone();
+    let tick_store = store.clone();
+    let tick_record = record_history.clone();
+    let last_save = Cell::new(std::time::Instant::now());
     timer.start(TimerMode::Repeated, Duration::from_millis(33), move || {
-        if let Some(w) = weak.upgrade() { runtime.borrow_mut().tick(&w, &controller, focused.get()); }
+        if let Some(w) = weak.upgrade() {
+            // Native menus/dialogs may dispatch nested window messages.
+            let Ok(mut runtime) = tick_runtime.try_borrow_mut() else { return; };
+            runtime.tick(&w, &tick_controller, focused.get());
+            let visits = runtime.take_completed();
+            if tick_record.get() && !visits.is_empty() {
+                let mut library = tick_library.borrow_mut();
+                let mut changed = false;
+                for (url, title) in visits { changed |= library.visit(&url, Some(&title)); }
+                if changed {
+                    refresh_history(&w, &library);
+                    if let Err(error) = library.flush() { eprintln!("URN preview history storage: {error}"); }
+                }
+            }
+            if last_save.get().elapsed() >= Duration::from_secs(1) {
+                last_save.set(std::time::Instant::now());
+                if let Some(store) = tick_store.borrow_mut().as_mut() {
+                    let snapshot = runtime.snapshot(&tick_controller.borrow(), tick_record.get());
+                    if let Err(error) = store.save(&snapshot) { eprintln!("URN preview session storage: {error}"); }
+                }
+            }
+        }
     });
     window.run()?;
+    if let Some(store) = store.borrow_mut().as_mut() {
+        store.save(&runtime.borrow().snapshot(&controller.borrow(), record_history.get()))?;
+    }
     library.borrow_mut().flush()?;
     Ok(())
 }
@@ -230,4 +293,46 @@ fn appearance_rejects_unknown_versions_and_invalid_flags() {
         "URN-SLINT-APPEARANCE-1\n0\n0\n2\n0\n", "URN-SLINT-APPEARANCE-1\n0\n0\n0\n0"] {
         assert!(Appearance::decode(raw).is_err());
     }
+}
+
+
+#[cfg(windows)]
+fn validate_preview_session(snapshot: &session_store::Snapshot) -> std::io::Result<()> {
+    let mut unpinned_seen = false;
+    let valid = !snapshot.tabs.is_empty() && snapshot.tabs.len() <= MAX_TABS
+        && snapshot.active < snapshot.tabs.len()
+        && snapshot.tab_metadata.len() == snapshot.tabs.len()
+        && snapshot.tabs.iter().all(|url| fixture_address(url.as_str()).is_ok())
+        && snapshot.tab_metadata.iter().all(|(workspace, pinned)| {
+            let valid = *workspace == 0 && !(*pinned && unpinned_seen);
+            unpinned_seen |= !*pinned;
+            valid
+        });
+    if valid { Ok(()) } else {
+        Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid Slint fixture session"))
+    }
+}
+
+#[cfg(windows)]
+fn refresh_history(w: &MainWindow, library: &library::Library) {
+    use slint::{ModelRc, VecModel};
+    let entries = library.history().iter().map(|entry| AddressSuggestion {
+        address: entry.url.as_str().into(), label: entry.label().into(), tab_index: -1,
+    }).collect::<Vec<_>>();
+    w.set_recent_pages(ModelRc::new(VecModel::from(entries)));
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn preview_session_rejects_external_urls_and_unordered_pins() {
+    let mut snapshot = session_store::Snapshot {
+        active: 1, tabs: vec![Url::parse("about:blank").unwrap(), Url::parse("http://127.0.0.1:8765/").unwrap()],
+        tab_metadata: vec![(0, true), (0, false)], record_history: true,
+    };
+    assert!(validate_preview_session(&snapshot).is_ok());
+    snapshot.tab_metadata = vec![(0, false), (0, true)];
+    assert!(validate_preview_session(&snapshot).is_err());
+    snapshot.tab_metadata = vec![(0, true), (0, false)];
+    snapshot.tabs[1] = Url::parse("https://example.com/").unwrap();
+    assert!(validate_preview_session(&snapshot).is_err());
 }
