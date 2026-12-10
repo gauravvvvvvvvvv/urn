@@ -42,6 +42,10 @@ pub enum HostEvent {
 }
 
 pub fn run(temporary: bool) -> Result<(), Box<dyn Error>> {
+    #[cfg(feature = "local-debugger")]
+    if document_inspector_requested() && (temporary || ["URN_SITE_PROFILE_DIR", "URN_SESSION_FILE", "URN_LIBRARY_FILE", "URN_EXPERIMENTAL_MULTIPROCESS"].iter().any(|key| std::env::var_os(key).is_some())) {
+        return Err("Document inspection requires a nonpersistent, single-process normal preview".into());
+    }
     let event_loop = EventLoop::with_user_event().build()?;
     let start = if temporary { None } else {
         std::env::args().nth(1).map(|url| navigation_target(&url)).transpose()?
@@ -70,6 +74,9 @@ pub fn run(temporary: bool) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[cfg(feature = "local-debugger")]
+fn document_inspector_requested() -> bool { std::env::var("URN_DOCUMENT_INSPECTOR").as_deref() == Ok("1") }
+
 struct App {
     proxy: EventLoopProxy<HostEvent>,
     host: Option<Host>,
@@ -81,6 +88,17 @@ struct App {
 }
 
 impl ApplicationHandler<HostEvent> for App {
+    #[cfg(feature = "local-debugger")]
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(host) = self.host.as_mut() {
+            if host.engine.document_sources_pending() { host.poll(event_loop); }
+            if host.engine.document_sources_pending() {
+                event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(30)));
+                return;
+            }
+        }
+        event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
+    }
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.host.is_none() {
             match Host::start(event_loop, self.proxy.clone(), self.start.take(), self.session_store.take(), self.library.take().unwrap_or_default(), self.temporary) {
@@ -224,6 +242,10 @@ struct Host {
     panes_swapped: bool,
     next_outline: u64,
     pending_outline: Option<(ViewId, u64)>,
+    #[cfg(feature = "local-debugger")]
+    document_inspector: bool,
+    #[cfg(feature = "local-debugger")]
+    document_sources: Option<urn_engine::DocumentSources>,
 }
 
 impl Host {
@@ -268,7 +290,15 @@ impl Host {
         let pending = wake_pending.clone();
         #[cfg(feature = "owned-download")]
         let download_proxy = proxy.clone();
+        #[cfg(feature = "local-debugger")]
+        let document_inspector = if document_inspector_requested() {
+            let owner = toolbar::hwnd(&parent)?;
+            // SAFETY: The live parent and static UTF-16 strings outlive the modal call.
+            unsafe { MessageBoxW(owner, w!("Enable local read-only source inspection for this nonpersistent preview? Only explicitly selected committed documents are inspected. No debugger socket, execution controls or source contents."), w!("URN document inspection"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES }
+        } else { false };
         let config = EngineConfig {
+            #[cfg(feature = "local-debugger")]
+            document_inspector_confirmed: document_inspector,
             independent_surface_limit: stable_tabs.then_some(8),
             persistent_profile: if temporary { None } else { std::env::var_os("URN_SITE_PROFILE_DIR").map(std::path::PathBuf::from) },
             experimental_multiprocess: std::env::var_os("URN_EXPERIMENTAL_MULTIPROCESS").is_some(),
@@ -325,6 +355,10 @@ impl Host {
             panes_swapped: false,
             next_outline: 1,
             pending_outline: None,
+            #[cfg(feature = "local-debugger")]
+            document_inspector,
+            #[cfg(feature = "local-debugger")]
+            document_sources: None,
         };
         let restored = host.session_store.as_ref().and_then(|store| store.initial().cloned());
         if let Some(snapshot) = restored {
@@ -751,6 +785,11 @@ impl Host {
             text.push_str("\r\n--- Process-wide HTTP response metadata (all tabs) ---\r\n");
             text.push_str(&self.response_log.text());
         }
+        #[cfg(feature = "local-debugger")]
+        if let Some(sources) = self.document_sources.as_ref().filter(|s| Some(s.view) == self.active_id()) {
+            text.push_str("\r\n--- Committed document sources (redacted URLs) ---\r\n");
+            for url in &sources.sources { text.push_str(url); text.push_str("\r\n"); }
+        }
         self.toolbar.set_console_text(&text);
     }
 
@@ -971,6 +1010,8 @@ impl Host {
     }
 
     fn switch_to(&mut self, index: usize) -> Result<(), EngineError> {
+        #[cfg(feature = "local-debugger")]
+        if self.active != Some(index) { self.clear_document_sources(); }
         let id = self.views[index].id;
         // No view may occupy both roles. Selecting the secondary tab or a
         // different workspace collapses the borrowed pane without destroying it.
@@ -1045,7 +1086,15 @@ impl Host {
         Ok(unsafe { MessageBoxW(owner, message, w!("URN settings"), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) } == IDYES)
     }
 
+    #[cfg(feature = "local-debugger")]
+    fn clear_document_sources(&mut self) {
+        self.engine.document_sources_cancel();
+        if self.document_sources.take().is_some() { self.console_dirty = true; }
+    }
+
     fn command(&mut self, event_loop: &ActiveEventLoop, action: u16) -> Result<(), EngineError> {
+        #[cfg(feature = "local-debugger")]
+        if action != toolbar::DOCUMENT_SOURCES { self.clear_document_sources(); }
         #[cfg(feature = "owned-download")]
         if matches!(action, toolbar::SAVE_ATTACHMENT | toolbar::CANCEL_ATTACHMENT) {
             if self.temporary {
@@ -1089,6 +1138,20 @@ impl Host {
         // No result is allowed to follow a tab switch or navigation command.
         self.pending_outline = None;
         match action {
+            #[cfg(feature = "local-debugger")]
+            toolbar::DOCUMENT_SOURCES => {
+                if !self.document_inspector { self.toolbar.status("Document inspection disabled"); return Ok(()); }
+                if !self.active.is_some_and(|i| self.views[i].status == "Loaded" && !self.views[i].crashed) {
+                    self.toolbar.status("Wait for a committed document"); return Ok(());
+                }
+                self.engine.document_sources_request(id)?;
+                self.document_sources = None;
+                self.console_visible = true;
+                self.toolbar.set_console_visible(true);
+                self.console_dirty = true;
+                self.resize();
+                self.toolbar.status("Inspecting committed document sources");
+            }
             toolbar::FOCUS_ADDRESS => self.toolbar.focus_address(),
             toolbar::NEXT_VIEW | toolbar::PREVIOUS_VIEW => {
                 if let Some(index) = self.active {
@@ -1346,6 +1409,8 @@ impl Host {
                         continue;
                     };
                     let active = self.active == Some(index);
+                    #[cfg(feature = "local-debugger")]
+                    if active && matches!(&event, ViewEvent::NavigationRequested(_) | ViewEvent::UrlChanged(_) | ViewEvent::LoadState(NavigationState::Started) | ViewEvent::Crashed | ViewEvent::CloseRequested) { self.clear_document_sources(); }
                     if self.pending_outline.is_some_and(|(owner, _)| owner == id)
                         && matches!(&event, ViewEvent::NavigationRequested(_) | ViewEvent::UrlChanged(_) | ViewEvent::LoadState(NavigationState::Started) | ViewEvent::Crashed | ViewEvent::CloseRequested) {
                         self.pending_outline = None;
@@ -1490,6 +1555,18 @@ impl Host {
                         _ => {}
                     }
                 }
+            }
+        }
+        #[cfg(feature = "local-debugger")]
+        if self.document_inspector && self.engine.document_sources_pending() {
+            match self.engine.document_sources_poll() {
+                Ok(Some(result)) if Some(result.view) == self.active_id() && self.console_visible => {
+                    self.toolbar.status(&format!("{} document sources", result.sources.len()));
+                    self.document_sources = Some(result);
+                    self.console_dirty = true;
+                }
+                Ok(_) => {},
+                Err(error) => self.toolbar.status(&error.to_string()),
             }
         }
         self.persist_session();

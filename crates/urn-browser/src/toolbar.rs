@@ -65,6 +65,8 @@ pub const SPLIT_WIDER: u16 = 39;
 pub const SPLIT_COPY_TAB: u16 = 40;
 const DIVIDER: u16 = 41;
 pub const SPLIT_SWAP: u16 = 42;
+#[cfg(feature = "local-debugger")]
+pub const DOCUMENT_SOURCES: u16 = 43;
 #[cfg(feature = "owned-download")]
 pub const SAVE_ATTACHMENT: u16 = 44;
 #[cfg(feature = "owned-download")]
@@ -218,6 +220,11 @@ unsafe extern "system" fn on_message(
                         if wparam == usize::from(VK_RETURN) { SAVE_ATTACHMENT } else { CANCEL_ATTACHMENT }
                     ));
                 }
+                return 0;
+            }
+            #[cfg(feature = "local-debugger")]
+            if address == i32::from(ADDRESS) && wparam == 0x49 && ctrl && shift && !alt {
+                if (lparam & (1 << 30)) == 0 { let _ = state.proxy.send_event(HostEvent::Command(DOCUMENT_SOURCES)); }
                 return 0;
             }
             if (address == i32::from(ADDRESS) || address == i32::from(SPLIT_ADDRESS)) && wparam == usize::from(VK_RETURN) && !ctrl && !alt {
