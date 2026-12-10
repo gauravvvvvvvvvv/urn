@@ -222,6 +222,8 @@ mod tests {
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
                 let path = line.split_whitespace().nth(1).unwrap_or("").to_owned();
+                let mut range = None;
+                let mut validator = None;
                 loop {
                     line.clear();
                     if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
@@ -229,10 +231,26 @@ mod tests {
                     }
                     assert!(!line.to_ascii_lowercase().starts_with("cookie:"));
                     assert!(!line.to_ascii_lowercase().starts_with("authorization:"));
+                    if let Some((name, value)) = line.trim_end().split_once(':') {
+                        match name.to_ascii_lowercase().as_str() {
+                            "range" => range = Some(value.trim().to_owned()),
+                            "if-range" => validator = Some(value.trim().to_owned()),
+                            _ => {}
+                        }
+                    }
                 }
                 drop(reader);
                 if path == "/complete" {
                     stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Disposition: attachment\r\nCache-Control: public, max-age=3600\r\nContent-Length: 9\r\nConnection: close\r\n\r\nsynthetic").unwrap();
+                } else if path == "/resume" {
+                    if let Some(range) = range {
+                        assert_eq!(range, "bytes=9-");
+                        assert_eq!(validator.as_deref(), Some("\"fixture\""));
+                        stream.write_all(b"HTTP/1.1 206 Partial Content\r\nETag: \"fixture\"\r\nContent-Range: bytes 9-15/16\r\nContent-Length: 7\r\nConnection: close\r\n\r\n suffix").unwrap();
+                    } else {
+                        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Disposition: attachment\r\nETag: \"fixture\"\r\nContent-Length: 16\r\nConnection: close\r\n\r\nsynthetic").unwrap();
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
                 } else if path == "/cancel" {
                     stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Disposition: attachment\r\nContent-Length: 4096\r\nConnection: close\r\n\r\npartial").unwrap();
                     held_connection = Some(stream);
@@ -305,7 +323,7 @@ mod tests {
             cancelled_request.load(Ordering::Acquire),
             "cancel endpoint was not reached"
         );
-        let parallel = session.start_direct_attachment(&url("complete"), 1024, true).unwrap();
+        let parallel = session.start_direct_attachment(&url("resume"), 1024, true).unwrap();
         let directory = root.0.clone();
         let parallel = std::thread::spawn(move || {
             receive_owned(parallel, 3, &directory, "parallel.bin", 1024, Duration::from_secs(10))
@@ -329,12 +347,17 @@ mod tests {
         );
         assert!(worker.join().unwrap().is_err());
         assert!(parallel.is_finished(), "cancelling one transfer stopped the parallel transfer");
-        assert_eq!(std::fs::read(parallel.join().unwrap().unwrap()).unwrap(), b"synthetic");
+        let resumed = parallel.join().unwrap().unwrap();
+        assert_eq!(std::fs::read(&resumed).unwrap(), b"synthetic suffix");
+        let mut zone = resumed.into_os_string();
+        zone.push(":Zone.Identifier");
+        assert_eq!(std::fs::read(zone).unwrap(), b"[ZoneTransfer]\r\nZoneId=3\r\n");
         assert!(!root.0.join("cancelled.bin").exists());
         assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 2);
         session.shutdown();
         println!("URN_OWNED_ATTACHMENT_NATIVE_SINK=PASS");
         println!("URN_PARALLEL_ATTACHMENT_CANCEL_ISOLATED=PASS");
+        println!("URN_RESUMED_ATTACHMENT_NATIVE_SINK=PASS");
     }
 
     #[test]

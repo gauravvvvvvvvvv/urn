@@ -39,8 +39,22 @@ URN_INTEGRATED_BROWSER_SERVICES=PASS
 | Restored navigation | The selected history entry loaded on startup. The forward entry first requested its page when Forward was clicked. The native Back action returned the actual rendered view to the previous page. |
 | Native context menu | At 125% Windows display scaling in vertical-tab mode, right-click opened the native menu with enabled and disabled items and a separator. Selecting Back navigated the rendered view. The Servo regression also verified dismissal and single-use action IDs. |
 
-The fixture-only preview admits one active automatic attachment, with a 64 MiB
-cap and bounded lifetime. Direct transfers have no authenticated session or
-redirect support. Safe resumption, parallel transfers, other DPI settings and
-long-running resource behavior remain open. Real renderer isolation remains
+## Download follow-up
+
+The current build permits three independent direct jobs alongside one original
+website attachment. An interrupted direct job can continue once with a strong
+ETag and an exact remaining range. The original attachment path keeps using
+the website's response. The 64 MiB per-transfer bound remains in effect.
+
+The real Servo regression checked strong-validator continuation and rejected a
+changed ETag, an incorrect range, an ignored range, weak validators, and a
+second interruption. The Windows sink regression exercised independent
+cancellation and verified the exact resumed file and its NTFS zone marker.
+The rebuilt native window opened and loaded the loopback page. Interactive
+acceptance of the new download controls remains open because the Windows
+desktop locked during the session.
+
+Direct transfers omit authentication and reject redirects. Resume after a
+browser restart, multiple simultaneous website attachments, other DPI settings
+and long-running resource behavior remain open. Real renderer isolation remains
 unverified and navigation remains restricted to literal loopback fixtures.
