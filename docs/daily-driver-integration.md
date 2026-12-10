@@ -14,3 +14,5 @@ Use actual paths. Review both lockfile diffs and repeat locked offline. Serve th
 The engine's actual-renderer confinement gate requires host-only resource denials and real rendered pixels. It is expected to fail on the currently unconfined launcher. Never weaken the gate or treat the standalone AppContainer probe as actual renderer confinement. Use trusted local fixtures only.
 
 The engine enables the upstream IndexedDB preference in persistent-profile builds and WebGL2/WebGPU preferences in their respective feature builds. Run a persistent-profile build with a synthetic dedicated profile directory and the profile_persistence engine test. No runtime result is claimed by these commits.
+
+Development work continues on this branch; preserve the Windows-tested baseline until all release gates pass.
