@@ -1,4 +1,4 @@
 repository = "https://github.com/gauravvvvvvvvvv/urn-engine.git"
-minimum_revision = "a610a70bc6a278ac4a6807425b1c388acee07701"
+minimum_revision = "8615e446d66240975570982b31d600e24ee4de88"
 servo = "0.8.0"
 ipc_channel = "0.23.1"

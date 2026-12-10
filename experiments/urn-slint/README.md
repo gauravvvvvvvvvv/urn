@@ -20,13 +20,14 @@ Preferred automated local workflow (run from the URN root after dot-sourcing
 python scripts/verify-step1.py --servo-checkout C:\path\to\servo --allow-network
 ```
 
-The script creates an isolated worktree at the pinned commit, checks/applies
+The script creates an isolated sparse checkout at the pinned commit, checks/applies
 the reviewed patch plan, verifies Cargo package identity, builds the combined
 frontend, locates its ANGLE runtime, and runs controller, frontend and engine
 regressions. It writes per-step logs and report.json in `target/step1-evidence`.
-It does not modify or reset the original Servo checkout. Omit --allow-network
-for cached offline builds. A pass certifies automated checks only; the manual
-interactive checklist below remains mandatory.
+The original Servo checkout is left intact. For cached offline builds, omit
+`--allow-network`. Use `--prepared-servo C:\path\to\patched-servo` to reuse
+a checkout after exact verification of the reviewed source changes. See the
+[Windows Step 1 results](windows-step1-results.md) for the interactive checks.
 
 For manual builds:
 
@@ -83,8 +84,7 @@ cargo test --manifest-path experiments/urn-slint/Cargo.toml -p urn-slint -j 1
 
 Also switch rapidly between two fixture tabs while resizing and navigating;
 no obsolete frames should appear, and a pending screenshot in an inactive
-tab must not stall the selected tab. These are acceptance requirements,
-not completed Windows results.
+tab must not stall the selected tab.
 
 ## History, session and context menu checks
 
@@ -160,13 +160,7 @@ path still has no cookie/auth or redirect support. With --preview-profile, the t
 exclusive atomic profile; without that option it stays in memory. Clear list
 removes records only, not downloaded files. Neither path is certified for hostile renderers or general sites.
 
-The fixture server's three Python tests previously ran successfully in Linux.
-The updated combined patch installer (4 tests) and standalone attachment
-installer (2 tests) passed locally with exact Git blob matches. The Windows
-frontend and Rust tests have not been executed here.
-
-Remaining: Windows compilation/runtime acceptance, unrestricted general-site
-downloads (including resume and larger files), native GPU texture integration,
-permission UI, verified site-data persistence, renderer confinement and
-independent real-site compatibility tests. The existing native host remains
-available and retains its implementations and regression tests.
+General-site downloads, resume, larger files, native GPU texture integration,
+permission UI, verified site-data persistence, renderer confinement and real-site
+compatibility remain outside the verified Windows preview. The existing native
+host remains available.
