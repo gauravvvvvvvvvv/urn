@@ -61,6 +61,12 @@ impl Runtime {
         }
     }
 
+    pub fn confirmed_url(&self, tab: TabId) -> Option<&urn_engine::Url> {
+        let view = self.views.get(&tab)?;
+        if self.awaiting_url.contains(view) { return None; }
+        self.committed.get(&tab)
+    }
+
     pub fn take_completed(&mut self) -> Vec<(urn_engine::Url, String)> {
         std::mem::take(&mut self.completed)
     }
@@ -159,6 +165,7 @@ impl Runtime {
             let c = c.borrow();
             (c.active_tab_id(), c.tabs().map(|t| t.id()).collect::<HashSet<_>>())
         };
+        self.committed.retain(|tab, _| alive.contains(tab));
         let closed: Vec<_> = self.views.iter().filter(|(t,_)| !alive.contains(t)).map(|(t,id)| (*t,*id)).collect();
         for (tab,id) in closed {
             if self.active == Some(tab) { self.engine.show(None)?; self.active = None; }
@@ -286,7 +293,7 @@ impl Runtime {
         // menu action into a different selected tab or queued navigation.
         if let Some(prompt) = self.engine.context_menu(id) {
             let allowed = w.get_web_view_visible() && !self.awaiting_url.contains(&id)
-                && c.borrow().active_tab_id() == active && !c.borrow().has_pending_commands();
+                && c.borrow().active_tab_id() == active && !c.borrow().has_pending_document_change(active);
             let selected = if allowed {
                 let displayed = ((logical.0 * native_scale).round().max(1.) as u32,
                     (logical.1 * native_scale).round().max(1.) as u32);
@@ -295,7 +302,7 @@ impl Runtime {
             } else { None };
             let selected = selected.filter(|_| {
                 let controller = c.borrow();
-                controller.active_tab_id() == active && !controller.has_pending_commands()
+                controller.active_tab_id() == active && !controller.has_pending_document_change(active)
             });
             self.engine.resolve_context_menu(id, prompt.token, selected)?;
             // Modal Windows menus can dispatch nested chrome events.
