@@ -9,6 +9,10 @@ use urn_engine::{EngineConfig, EngineError, Event, Input, MouseButton, Navigatio
     RequestPolicy, Session, ViewEvent, ViewId, Viewport, start_offscreen};
 
 pub struct Runtime {
+    #[cfg(feature = "owned-download")]
+    download: Option<ActiveDownload>,
+    #[cfg(feature = "owned-download")]
+    download_log: Vec<String>,
     engine: Box<dyn Session>,
     views: HashMap<TabId, ViewId>,
     zoom: HashMap<TabId, f32>,
@@ -30,7 +34,12 @@ impl Runtime {
             experimental_multiprocess: true,
             ..Default::default()
         }, viewport)?;
-        Ok(Self { engine: Box::new(engine), views: HashMap::new(), zoom: HashMap::new(),
+        Ok(Self {
+            #[cfg(feature = "owned-download")]
+            download: None,
+            #[cfg(feature = "owned-download")]
+            download_log: Vec::new(),
+            engine: Box::new(engine), views: HashMap::new(), zoom: HashMap::new(),
             active: None, viewport, frames: FrameRequests::default(), awaiting_url: HashSet::new(), committed: HashMap::new(), completed: Vec::new(), dirty: true, logical: (1024., 640.) })
     }
 
@@ -131,6 +140,8 @@ impl Runtime {
     }
 
     pub fn tick(&mut self, w: &crate::MainWindow, controller: &RefCell<BrowserController>, focused: bool) {
+        #[cfg(feature = "owned-download")]
+        self.poll_download(w);
         if let Err(err) = self.step(w, controller, focused) {
             w.set_content_message(format!("Engine bridge: {err}").into());
         }
@@ -402,4 +413,122 @@ pub(crate) fn owner_hwnd(w: &crate::MainWindow) -> Option<windows_sys::Win32::Fo
             _ => None,
         }
     }).flatten()
+}
+
+
+#[cfg(feature = "owned-download")]
+struct ActiveDownload {
+    job: crate::download_consent::DownloadJob,
+    done: std::sync::mpsc::Receiver<crate::download_consent::DownloadReport>,
+    received: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    displayed_bytes: u64,
+    cancelling: bool,
+}
+
+#[cfg(feature = "owned-download")]
+impl Runtime {
+    pub fn start_download(&mut self, w: &crate::MainWindow, input: &str) {
+        use std::sync::{Arc, atomic::{AtomicU64, Ordering}, mpsc};
+        if self.download.is_some() { return; }
+        let Ok(source) = crate::fixture_address(input) else {
+            w.set_download_status("Enter an absolute loopback HTTP(S) attachment URL.".into());
+            return;
+        };
+        if !matches!(source.scheme(), "http" | "https") || source.fragment().is_some() {
+            w.set_download_status("Use an HTTP(S) attachment URL without a fragment.".into());
+            return;
+        }
+        let Some(owner) = owner_hwnd(w) else {
+            w.set_download_status("Native Save As window unavailable.".into());
+            return;
+        };
+        w.set_download_active(true);
+        w.set_download_status("Choose a destination in Save As.".into());
+        let received = Arc::new(AtomicU64::new(0));
+        let progress = received.clone();
+        let (send, done) = mpsc::channel();
+        let result = crate::download_consent::start_direct_job_reporting(
+            owner, &source, self.engine.as_mut(),
+            move |bytes| progress.store(bytes, Ordering::Relaxed),
+            move |report| { let _ = send.send(report); },
+        );
+        match result {
+            Ok(Some(job)) => {
+                self.download = Some(ActiveDownload { job, done, received, displayed_bytes: 0, cancelling: false });
+                w.set_download_status("Saving attachment: 0 bytes received.".into());
+            }
+            Ok(None) => {
+                w.set_download_active(false);
+                w.set_download_status("Save As cancelled; no request sent.".into());
+            }
+            Err(_) => {
+                w.set_download_active(false);
+                w.set_download_status("Attachment could not start. Choose a new local file.".into());
+            }
+        }
+    }
+
+    pub fn cancel_download(&mut self, w: &crate::MainWindow) {
+        if let Some(active) = self.download.as_mut() {
+            if active.cancelling { return; }
+            active.cancelling = true;
+            if active.job.cancel() {
+                w.set_download_status("Cancelling attachment…".into());
+            } else {
+                w.set_download_status("Attachment is already finalizing…".into());
+            }
+        }
+    }
+
+    pub fn clear_download_log(&mut self, w: &crate::MainWindow) {
+        if self.download.is_none() {
+            self.download_log.clear();
+            self.refresh_download_log(w);
+            w.set_download_status("No attachment started".into());
+        }
+    }
+
+    fn refresh_download_log(&self, w: &crate::MainWindow) {
+        use slint::{ModelRc, SharedString, VecModel};
+        w.set_download_log(ModelRc::new(VecModel::from(
+            self.download_log.iter().map(|entry| SharedString::from(entry.as_str())).collect::<Vec<_>>()
+        )));
+    }
+
+    fn poll_download(&mut self, w: &crate::MainWindow) {
+        use crate::download_consent::DownloadReport;
+        use std::sync::{atomic::Ordering, mpsc::TryRecvError};
+        let Some(active) = self.download.as_mut() else { return; };
+        let bytes = active.received.load(Ordering::Relaxed);
+        let outcome = match active.done.try_recv() {
+            Ok(outcome) => outcome,
+            Err(TryRecvError::Empty) => {
+                if !active.cancelling && bytes != active.displayed_bytes {
+                    active.displayed_bytes = bytes;
+                    w.set_download_status(format!("Saving attachment: {bytes} bytes received.").into());
+                }
+                return;
+            }
+            Err(TryRecvError::Disconnected) => DownloadReport::Failed,
+        };
+        let status = match outcome {
+            DownloadReport::Saved(path) => format!("Saved: {} ({bytes} bytes, Windows zone marker)",
+                path.to_string_lossy().chars().filter(|c| !c.is_control() && !matches!(*c,
+                    '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+                    .collect::<String>()),
+            DownloadReport::Cancelled => "Attachment cancelled; no completed file published.".to_owned(),
+            DownloadReport::Failed => "Attachment failed; no completed file published.".to_owned(),
+        };
+        self.download.take(); // joins the existing worker after its terminal report
+        w.set_download_active(false);
+        w.set_download_status(status.as_str().into());
+        self.download_log.insert(0, status);
+        self.download_log.truncate(32);
+        self.refresh_download_log(w);
+    }
+
+    pub fn shutdown_download(&mut self) {
+        // DownloadJob drop cancels and joins; no detached writer on exit.
+        self.download.take();
+    }
 }
