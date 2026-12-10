@@ -313,6 +313,14 @@ impl BrowserController {
         !self.command_queue.is_empty()
     }
 
+    /// Pointer motion and focus changes do not invalidate a document action.
+    /// Navigation commands do, even when not yet dispatched to the engine.
+    pub fn has_pending_document_change(&self, tab: TabId) -> bool {
+        self.command_queue.iter().any(|queued| queued.tab_id() == tab &&
+            matches!(queued.command(), BrowserCommand::Navigate { .. } |
+                BrowserCommand::GoBack | BrowserCommand::GoForward | BrowserCommand::Reload))
+    }
+
     pub fn handle_event(&mut self, tab_id: TabId, event: BrowserEvent) -> bool {
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id() == tab_id) else {
             return false;
