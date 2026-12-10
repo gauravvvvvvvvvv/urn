@@ -13,6 +13,15 @@ mod upstream_ui;
 #[cfg(windows)]
 mod runtime;
 #[cfg(windows)]
+#[path = "../../../crates/urn-browser/src/library.rs"]
+mod library;
+#[cfg(windows)]
+#[path = "../../../crates/urn-browser/src/session_store.rs"]
+mod session_store;
+#[cfg(windows)]
+#[path = "../../../crates/urn-browser/src/workspace.rs"]
+mod workspace;
+#[cfg(windows)]
 use urn_engine::{RequestPolicy, Url};
 
 #[cfg(windows)]
@@ -40,7 +49,7 @@ fn safe_title(s: &str) -> String {
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::{cell::{Cell, RefCell}, rc::Rc, time::Duration};
-    use slint::{ComponentHandle, Image, Model, ModelRc, Timer, TimerMode, VecModel};
+    use slint::{ComponentHandle, Timer, TimerMode};
     use slint::winit_030::WinitWindowAccessor;
     use talaria_core::BrowserController;
     let args: Vec<String> = std::env::args().collect();
@@ -48,6 +57,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         urn_engine::run_content_process(args.get(2).ok_or("missing content process token")?.clone());
         return Ok(());
     }
+    let mut persistent = false;
+    let mut initial_address = None;
+    for arg in args.iter().skip(1) {
+        if arg == "--preview-profile" && !persistent {
+            persistent = true;
+        } else if initial_address.is_none() && !arg.starts_with('-') {
+            initial_address = Some(fixture_address(arg)?);
+        } else {
+            return Err("Usage: urn-slint [--preview-profile] [loopback URL]".into());
+        }
+    }
+    let bookmark_path = if persistent {
+        let base = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty())
+            .ok_or("LOCALAPPDATA is unavailable")?;
+        let path = std::path::PathBuf::from(base).join("URN").join("slint-local-preview");
+        if !path.is_absolute() { return Err("LOCALAPPDATA must be absolute".into()); }
+        std::fs::create_dir_all(&path)?;
+        Some(path.join("bookmarks.txt"))
+    } else { None };
+    let library = library::Library::open(bookmark_path)?;
+    if library.bookmarks().iter().any(|entry| fixture_address(entry.url.as_str()).is_err())
+        || !library.history().is_empty() {
+        return Err("Preview profile contains non-fixture data or unexpected history".into());
+    }
+    let library = Rc::new(RefCell::new(library));
     slint::BackendSelector::new().backend_name("winit".into()).renderer_name("software".into()).select()?;
     let window = MainWindow::new()?;
     let controller = Rc::new(RefCell::new(BrowserController::default()));
@@ -72,33 +106,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.on_tab_layout_changed(move |vertical, collapsed| {
         if let Some(w) = weak.upgrade() { w.set_vertical_tabs(vertical); w.set_collapsed_tabs(collapsed); w.invoke_reveal_active_tab(); }
     });
-    // Session-only bookmarks, no access to the established native host's profile.
     window.set_profile_available(true);
+    refresh_bookmarks(&window, &library.borrow());
     let weak = window.as_weak();
+    let bookmarks = library.clone();
     window.on_toggle_bookmark(move || {
         if let Some(w) = weak.upgrade() {
-            let address = w.get_committed_address();
-            if !address.starts_with("http") || fixture_address(address.as_str()).is_err() { return; }
-            let mut entries: Vec<BookmarkTile> = w.get_bookmarks().iter().collect();
-            if let Some(i) = entries.iter().position(|b| b.address == address) {
-                entries.remove(i); w.set_is_bookmarked(false);
-            } else if entries.len() < 128 {
-                entries.push(BookmarkTile { address, label: safe_title(w.get_page_title().as_str()).into(), icon: Image::default(), has_icon: false });
-                w.set_is_bookmarked(true);
-            }
-            w.set_bookmarks(ModelRc::new(VecModel::from(entries)));
+            if w.get_is_loading() { return; }
+            let Ok(url) = fixture_address(w.get_committed_address().as_str()) else { return; };
+            if !matches!(url.scheme(), "http" | "https") { return; }
+            let mut library = bookmarks.borrow_mut();
+            let result = library.toggle_bookmark(&url, Some(w.get_page_title().as_str()))
+                .and_then(|_| library.flush());
+            if let Err(error) = result { eprintln!("URN preview bookmark storage: {error}"); }
+            refresh_bookmarks(&w, &library);
         }
     });
     let weak = window.as_weak();
+    let bookmarks = library.clone();
     window.on_remove_bookmark(move |address| {
         if let Some(w) = weak.upgrade() {
-            let entries: Vec<_> = w.get_bookmarks().iter().filter(|b| b.address != address).collect();
-            w.set_is_bookmarked(entries.iter().any(|b| b.address == w.get_committed_address()));
-            w.set_bookmarks(ModelRc::new(VecModel::from(entries)));
+            let Ok(url) = fixture_address(address.as_str()) else { return; };
+            let mut library = bookmarks.borrow_mut();
+            if library.contains(&url) {
+                let result = library.toggle_bookmark(&url, None).and_then(|_| library.flush());
+                if let Err(error) = result { eprintln!("URN preview bookmark storage: {error}"); }
+                refresh_bookmarks(&w, &library);
+            }
         }
     });
-    if let Some(address) = args.get(1) {
-        let url = fixture_address(address)?;
+    if let Some(url) = initial_address {
         controller.borrow_mut().queue_navigation(url.as_str()).map_err(|e| e.to_string())?;
     }
     upstream_ui::sync_ui(&window, &controller.borrow());
@@ -108,6 +145,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(w) = weak.upgrade() { runtime.borrow_mut().tick(&w, &controller, focused.get()); }
     });
     window.run()?;
+    library.borrow_mut().flush()?;
     Ok(())
 }
 
@@ -123,4 +161,16 @@ mod tests {
             assert!(fixture_address(s).is_err(), "{s}");
         }
     }
+}
+
+
+#[cfg(windows)]
+fn refresh_bookmarks(w: &MainWindow, library: &library::Library) {
+    use slint::{Image, ModelRc, VecModel};
+    let current = fixture_address(w.get_committed_address().as_str()).ok();
+    w.set_is_bookmarked(current.as_ref().is_some_and(|url| library.contains(url)));
+    let entries = library.bookmarks().iter()
+        .map(|entry| BookmarkTile { address: entry.url.as_str().into(), label: entry.label().into(),
+            icon: Image::default(), has_icon: false }).collect::<Vec<_>>();
+    w.set_bookmarks(ModelRc::new(VecModel::from(entries)));
 }
