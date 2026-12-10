@@ -21,7 +21,10 @@ fn invalid(message: &'static str) -> io::Error {
 
 pub fn persistable(url: &Url) -> bool {
     url.as_str().len() <= MAX_URL_BYTES
-        && !url.as_str().chars().any(|c| c.is_control() || c.is_whitespace())
+        && !url
+            .as_str()
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
         && RequestPolicy::default().allows_url(url)
 }
 
@@ -40,7 +43,10 @@ impl Snapshot {
             || self.active >= self.tabs.len()
             || !self.tabs.iter().all(persistable)
             || self.tab_metadata.len() != self.tabs.len()
-            || self.tab_metadata.iter().any(|(workspace, _)| *workspace >= crate::workspace::WORKSPACES.len())
+            || self
+                .tab_metadata
+                .iter()
+                .any(|(workspace, _)| *workspace >= crate::workspace::WORKSPACES.len())
         {
             return Err(invalid("invalid session tab list"));
         }
@@ -49,7 +55,11 @@ impl Snapshot {
 
     fn encode(&self) -> io::Result<String> {
         self.validate()?;
-        let mut text = format!("{VERSION}\n{}\n{}\n", self.active, u8::from(self.record_history));
+        let mut text = format!(
+            "{VERSION}\n{}\n{}\n",
+            self.active,
+            u8::from(self.record_history)
+        );
         for (url, (workspace, pinned)) in self.tabs.iter().zip(&self.tab_metadata) {
             text.push_str(&format!("{workspace}\t{}\t{url}\n", u8::from(*pinned)));
         }
@@ -66,27 +76,35 @@ impl Snapshot {
             Some(LEGACY_VERSION) => true,
             _ => return Err(invalid("unsupported session version")),
         };
-        let active = lines.next()
+        let active = lines
+            .next()
             .and_then(|line| line.parse::<usize>().ok())
             .ok_or_else(|| invalid("invalid session active index"))?;
         let flag = |text: Option<&str>| match text {
-            Some("0") => Ok(false), Some("1") => Ok(true),
+            Some("0") => Ok(false),
+            Some("1") => Ok(true),
             _ => Err(invalid("invalid session flag")),
         };
         let record_history = if legacy { true } else { flag(lines.next())? };
         let mut tabs = Vec::new();
         let mut tab_metadata = Vec::new();
         for line in lines {
-            let (workspace, pinned, line) = if legacy { (0, false, line) } else {
+            let (workspace, pinned, line) = if legacy {
+                (0, false, line)
+            } else {
                 let mut parts = line.splitn(3, '\t');
-                let workspace = parts.next().and_then(|v| v.parse::<usize>().ok())
+                let workspace = parts
+                    .next()
+                    .and_then(|v| v.parse::<usize>().ok())
                     .ok_or_else(|| invalid("invalid workspace index"))?;
                 let pinned = flag(parts.next())?;
                 let url = parts.next().ok_or_else(|| invalid("missing tab URL"))?;
                 (workspace, pinned, url)
             };
-            if tabs.len() >= MAX_TABS || line.len() > MAX_URL_BYTES
-                || line.is_empty() || line.chars().any(|c| c.is_control() || c.is_whitespace())
+            if tabs.len() >= MAX_TABS
+                || line.len() > MAX_URL_BYTES
+                || line.is_empty()
+                || line.chars().any(|c| c.is_control() || c.is_whitespace())
             {
                 return Err(invalid("invalid session URL"));
             }
@@ -94,7 +112,12 @@ impl Snapshot {
             tabs.push(url);
             tab_metadata.push((workspace, pinned));
         }
-        let snapshot = Self { active, tabs, tab_metadata, record_history };
+        let snapshot = Self {
+            active,
+            tabs,
+            tab_metadata,
+            record_history,
+        };
         snapshot.validate()?;
         Ok(snapshot)
     }
@@ -108,8 +131,11 @@ pub(crate) struct AtomicTextFile {
 }
 
 fn sibling(path: &Path, suffix: &str) -> io::Result<PathBuf> {
-    let mut name = path.file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "storage path needs a filename"))?
+    let mut name = path
+        .file_name()
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "storage path needs a filename")
+        })?
         .to_os_string();
     name.push(suffix);
     Ok(path.with_file_name(name))
@@ -125,7 +151,10 @@ impl AtomicTextFile {
             .truncate(false)
             .share_mode(0)
             .open(lock_path)?;
-        Ok(Self { path, _writer_lock: writer_lock })
+        Ok(Self {
+            path,
+            _writer_lock: writer_lock,
+        })
     }
 
     pub(crate) fn read(&self, limit: usize) -> io::Result<Option<String>> {
@@ -144,10 +173,18 @@ impl AtomicTextFile {
     }
 
     pub(crate) fn replace(&self, text: &str) -> io::Result<()> {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?.as_nanos();
-        let temporary = sibling(&self.path, &format!(".urn-tmp-{}-{nonce}", std::process::id()))?;
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let temporary = sibling(
+            &self.path,
+            &format!(".urn-tmp-{}-{nonce}", std::process::id()),
+        )?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
         let result = (|| -> io::Result<()> {
             file.write_all(text.as_bytes())?;
             file.sync_all()?;
@@ -170,7 +207,10 @@ pub struct SessionStore {
 impl SessionStore {
     pub fn open(path: PathBuf) -> io::Result<Self> {
         let file = AtomicTextFile::open(path)?;
-        let last_saved = file.read(MAX_BYTES)?.map(|text| Snapshot::decode(&text)).transpose()?;
+        let last_saved = file
+            .read(MAX_BYTES)?
+            .map(|text| Snapshot::decode(&text))
+            .transpose()?;
         Ok(Self { file, last_saved })
     }
 
@@ -196,8 +236,10 @@ mod tests {
     fn sample() -> Snapshot {
         Snapshot {
             active: 1,
-            tabs: vec![Url::parse("https://example.com/a?x=1#fragment").unwrap(),
-                       Url::parse("about:blank").unwrap()],
+            tabs: vec![
+                Url::parse("https://example.com/a?x=1#fragment").unwrap(),
+                Url::parse("about:blank").unwrap(),
+            ],
             tab_metadata: vec![(0, true), (2, false)],
             record_history: false,
         }
@@ -206,7 +248,10 @@ mod tests {
     #[test]
     fn round_trip_and_reject_malformed_or_privileged_entries() {
         let snapshot = sample();
-        assert_eq!(Snapshot::decode(&snapshot.encode().unwrap()).unwrap(), snapshot);
+        assert_eq!(
+            Snapshot::decode(&snapshot.encode().unwrap()).unwrap(),
+            snapshot
+        );
         for text in [
             "URN-SESSION-2\n0\nabout:blank\n",
             "URN-SESSION-1\n1\nabout:blank\n",
@@ -223,14 +268,21 @@ mod tests {
         assert!(migrated.record_history);
         assert!(Snapshot::decode("URN-SESSION-2\n0\n0\n3\t0\tabout:blank\n").is_err());
         assert!(Snapshot::decode("URN-SESSION-2\n0\n0\n0\t2\tabout:blank\n").is_err());
-        let oversized = format!("{VERSION}\n0\n1\n{}", "0\t0\tabout:blank\n".repeat(MAX_TABS + 1));
+        let oversized = format!(
+            "{VERSION}\n0\n1\n{}",
+            "0\t0\tabout:blank\n".repeat(MAX_TABS + 1)
+        );
         assert!(Snapshot::decode(&oversized).is_err());
     }
 
     #[test]
     fn writer_lock_is_exclusive_and_replacement_survives_reopen() {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let directory = std::env::temp_dir().join(format!("urn-session-test-{}-{nonce}", std::process::id()));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("urn-session-test-{}-{nonce}", std::process::id()));
         fs::create_dir(&directory).unwrap();
         let path = directory.join("session.txt");
         let mut store = SessionStore::open(path.clone()).unwrap();

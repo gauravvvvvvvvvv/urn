@@ -1,24 +1,27 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use std::io;
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::io;
 use std::ptr::null_mut;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM, POINT, RECT};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetFocus, GetKeyState, SetFocus, SetCapture, GetCapture, ReleaseCapture, VK_CONTROL, VK_SHIFT, VK_MENU,
-    VK_RETURN, VK_TAB, VK_F5, VK_LEFT, VK_RIGHT,
-};
-use windows_sys::Win32::UI::Controls::EM_SETSEL;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+use windows_sys::Win32::UI::Controls::EM_SETSEL;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetCapture, GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus,
+    VK_CONTROL, VK_F5, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB,
+};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CB_ADDSTRING, CB_DELETESTRING, CB_RESETCONTENT, CB_GETCURSEL, CB_INSERTSTRING, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, GetDlgCtrlID,
-    CreateWindowExW, ES_AUTOHSCROLL, ES_MULTILINE, ES_READONLY, ES_AUTOVSCROLL, WS_VSCROLL, GetWindowTextW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
-    SetWindowPos, SetWindowTextW, ShowWindow, DestroyWindow, SW_HIDE, SW_SHOWNA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_SETCURSOR, GetParent, GetCursorPos, GetWindowRect, LoadCursorW, SetCursor, IDC_SIZEWE, WM_COMMAND, WM_KEYDOWN, WM_SYSKEYDOWN, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP,
-    WS_VISIBLE,
+    CB_ADDSTRING, CB_DELETESTRING, CB_GETCURSEL, CB_INSERTSTRING, CB_RESETCONTENT, CB_SETCURSEL,
+    CBN_SELCHANGE, CBS_DROPDOWNLIST, CreateWindowExW, DestroyWindow, ES_AUTOHSCROLL,
+    ES_AUTOVSCROLL, ES_MULTILINE, ES_READONLY, GetCursorPos, GetDlgCtrlID, GetParent,
+    GetWindowRect, GetWindowTextW, IDC_SIZEWE, LoadCursorW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE,
+    SWP_NOZORDER, SendMessageW, SetCursor, SetWindowPos, SetWindowTextW, ShowWindow, WM_CANCELMODE,
+    WM_CAPTURECHANGED, WM_COMMAND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_SETCURSOR, WM_SYSKEYDOWN, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use windows_sys::core::{PCWSTR, w};
 use winit::event_loop::EventLoopProxy;
@@ -80,9 +83,17 @@ pub fn hwnd(window: &Window) -> io::Result<HWND> {
 }
 
 pub fn contains_screen_point(window: HWND, x: i32, y: i32) -> bool {
-    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
     (unsafe { GetWindowRect(window, &mut rect) != 0 })
-        && x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
+        && x >= rect.left
+        && x < rect.right
+        && y >= rect.top
+        && y < rect.bottom
 }
 
 pub fn move_window(window: HWND, x: i32, y: i32, width: i32, height: i32) {
@@ -112,7 +123,10 @@ struct Subclass {
 
 impl Subclass {
     fn install(window: HWND, proxy: EventLoopProxy<HostEvent>) -> io::Result<Self> {
-        let state = Box::new(SubclassState { proxy, drag_start: Cell::new(None) });
+        let state = Box::new(SubclassState {
+            proxy,
+            drag_start: Cell::new(None),
+        });
         // SAFETY: The window is on this thread and the box stays live until Drop removes the subclass.
         let result =
             unsafe { SetWindowSubclass(window, Some(on_message), 1, &*state as *const _ as usize) };
@@ -147,22 +161,32 @@ unsafe extern "system" fn on_message(
     // The ordinary native button still handles click, focus and capture.
     // Observe a real press/release pair; only the host may decide whether
     // this is a drop onto its other live pane.
-    if (i32::from(crate::workspace::FIRST_TAB_COMMAND)..=i32::from(crate::workspace::LAST_TAB_COMMAND)).contains(&command) {
+    if (i32::from(crate::workspace::FIRST_TAB_COMMAND)
+        ..=i32::from(crate::workspace::LAST_TAB_COMMAND))
+        .contains(&command)
+    {
         match msg {
             WM_LBUTTONDOWN => {
                 let mut point = POINT { x: 0, y: 0 };
-                state.drag_start.set(if unsafe { GetCursorPos(&mut point) } != 0 {
-                    Some((point.x, point.y))
-                } else { None });
+                state
+                    .drag_start
+                    .set(if unsafe { GetCursorPos(&mut point) } != 0 {
+                        Some((point.x, point.y))
+                    } else {
+                        None
+                    });
             }
             WM_LBUTTONUP => {
                 let start = state.drag_start.take();
                 if let Some((x, y)) = start.filter(|_| unsafe { GetCapture() } == window) {
                     let mut point = POINT { x: 0, y: 0 };
                     if unsafe { GetCursorPos(&mut point) } != 0
-                        && (point.x.abs_diff(x) >= 8 || point.y.abs_diff(y) >= 8) {
+                        && (point.x.abs_diff(x) >= 8 || point.y.abs_diff(y) >= 8)
+                    {
                         let _ = state.proxy.send_event(HostEvent::TabDrop {
-                            command: command as u16, x: point.x, y: point.y,
+                            command: command as u16,
+                            x: point.x,
+                            y: point.y,
                         });
                     }
                 }
@@ -176,24 +200,39 @@ unsafe extern "system" fn on_message(
     if unsafe { GetDlgCtrlID(window) } == i32::from(DIVIDER) {
         match msg {
             WM_SETCURSOR => {
-                unsafe { SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE)); }
+                unsafe {
+                    SetCursor(LoadCursorW(null_mut(), IDC_SIZEWE));
+                }
                 return 1;
             }
             WM_LBUTTONDOWN => {
-                unsafe { SetCapture(window); }
+                unsafe {
+                    SetCapture(window);
+                }
                 return 0;
             }
             WM_MOUSEMOVE | WM_LBUTTONUP if unsafe { GetCapture() } == window => {
                 let mut point = POINT { x: 0, y: 0 };
-                if unsafe { GetCursorPos(&mut point) != 0 && ScreenToClient(GetParent(window), &mut point) != 0 } {
+                if unsafe {
+                    GetCursorPos(&mut point) != 0
+                        && ScreenToClient(GetParent(window), &mut point) != 0
+                } {
                     let proxy = &state.proxy;
                     let _ = proxy.send_event(HostEvent::DividerDrag(point.x));
                 }
-                if msg == WM_LBUTTONUP { unsafe { ReleaseCapture(); } }
+                if msg == WM_LBUTTONUP {
+                    unsafe {
+                        ReleaseCapture();
+                    }
+                }
                 return 0;
             }
             WM_CANCELMODE => {
-                if unsafe { GetCapture() } == window { unsafe { ReleaseCapture(); } }
+                if unsafe { GetCapture() } == window {
+                    unsafe {
+                        ReleaseCapture();
+                    }
+                }
                 return 0;
             }
             _ => {}
@@ -202,33 +241,61 @@ unsafe extern "system" fn on_message(
     let action = match msg {
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let key = match wparam as u16 {
-                0x4c => "L", 0x44 => "D", 0x54 => "T", 0x57 => "W", 0x52 => "R",
-                VK_TAB => "Tab", VK_F5 => "F5", VK_LEFT => "Left", VK_RIGHT => "Right",
+                0x4c => "L",
+                0x44 => "D",
+                0x54 => "T",
+                0x57 => "W",
+                0x52 => "R",
+                VK_TAB => "Tab",
+                VK_F5 => "F5",
+                VK_LEFT => "Left",
+                VK_RIGHT => "Right",
                 _ => "",
             };
             // SAFETY: These query the registering UI thread's keyboard state.
             let (ctrl, shift, alt, address) = unsafe {
-                (GetKeyState(i32::from(VK_CONTROL)) < 0,
-                 GetKeyState(i32::from(VK_SHIFT)) < 0,
-                 GetKeyState(i32::from(VK_MENU)) < 0,
-                 GetDlgCtrlID(window))
+                (
+                    GetKeyState(i32::from(VK_CONTROL)) < 0,
+                    GetKeyState(i32::from(VK_SHIFT)) < 0,
+                    GetKeyState(i32::from(VK_MENU)) < 0,
+                    GetDlgCtrlID(window),
+                )
             };
             #[cfg(feature = "owned-download")]
-            if address == i32::from(ADDRESS) && ctrl && shift && !alt && (wparam == usize::from(VK_RETURN) || wparam == 0x08) {
+            if address == i32::from(ADDRESS)
+                && ctrl
+                && shift
+                && !alt
+                && (wparam == usize::from(VK_RETURN) || wparam == 0x08)
+            {
                 if (lparam & (1 << 30)) == 0 {
                     let _ = state.proxy.send_event(HostEvent::Command(
-                        if wparam == usize::from(VK_RETURN) { SAVE_ATTACHMENT } else { CANCEL_ATTACHMENT }
+                        if wparam == usize::from(VK_RETURN) {
+                            SAVE_ATTACHMENT
+                        } else {
+                            CANCEL_ATTACHMENT
+                        },
                     ));
                 }
                 return 0;
             }
             #[cfg(feature = "local-debugger")]
             if address == i32::from(ADDRESS) && wparam == 0x49 && ctrl && shift && !alt {
-                if (lparam & (1 << 30)) == 0 { let _ = state.proxy.send_event(HostEvent::Command(DOCUMENT_SOURCES)); }
+                if (lparam & (1 << 30)) == 0 {
+                    let _ = state.proxy.send_event(HostEvent::Command(DOCUMENT_SOURCES));
+                }
                 return 0;
             }
-            if (address == i32::from(ADDRESS) || address == i32::from(SPLIT_ADDRESS)) && wparam == usize::from(VK_RETURN) && !ctrl && !alt {
-                Some(if address == i32::from(SPLIT_ADDRESS) { SPLIT_GO } else { GO })
+            if (address == i32::from(ADDRESS) || address == i32::from(SPLIT_ADDRESS))
+                && wparam == usize::from(VK_RETURN)
+                && !ctrl
+                && !alt
+            {
+                Some(if address == i32::from(SPLIT_ADDRESS) {
+                    SPLIT_GO
+                } else {
+                    GO
+                })
             } else {
                 let action = crate::browser_model::shortcut(key, ctrl, shift, alt);
                 // Bit 30 is the previous key state; do not repeat destructive
@@ -238,14 +305,44 @@ unsafe extern "system" fn on_message(
                 }
                 action
             }
-        },
+        }
         WM_COMMAND if lparam != 0 => {
             let id = wparam as u16;
             let notification = (wparam >> 16) as u32;
             match id {
-                BACK..=CLOSE_VIEW | REOPEN_VIEW | TOGGLE_BOOKMARK | CLEAR_HISTORY | MOVE_WORKSPACE | PIN_TAB | DUPLICATE_TAB | RECORD_HISTORY | CONSOLE | SPLIT_TOGGLE | SPLIT_GO | SETTINGS | CLEAR_CACHE | CLEAR_SITE_DATA | TEMPORARY_WINDOW | NETWORK_LOG | DOM_OUTLINE | SPLIT_NARROWER | SPLIT_WIDER | SPLIT_COPY_TAB | SPLIT_SWAP if notification == 0 => Some(id),
-                VIEWS | BOOKMARKS | HISTORY | WORKSPACE if notification == CBN_SELCHANGE => Some(id),
-                crate::workspace::FIRST_TAB_COMMAND..=crate::workspace::LAST_TAB_COMMAND if notification == 0 => Some(id),
+                BACK..=CLOSE_VIEW
+                | REOPEN_VIEW
+                | TOGGLE_BOOKMARK
+                | CLEAR_HISTORY
+                | MOVE_WORKSPACE
+                | PIN_TAB
+                | DUPLICATE_TAB
+                | RECORD_HISTORY
+                | CONSOLE
+                | SPLIT_TOGGLE
+                | SPLIT_GO
+                | SETTINGS
+                | CLEAR_CACHE
+                | CLEAR_SITE_DATA
+                | TEMPORARY_WINDOW
+                | NETWORK_LOG
+                | DOM_OUTLINE
+                | SPLIT_NARROWER
+                | SPLIT_WIDER
+                | SPLIT_COPY_TAB
+                | SPLIT_SWAP
+                    if notification == 0 =>
+                {
+                    Some(id)
+                }
+                VIEWS | BOOKMARKS | HISTORY | WORKSPACE if notification == CBN_SELCHANGE => {
+                    Some(id)
+                }
+                crate::workspace::FIRST_TAB_COMMAND..=crate::workspace::LAST_TAB_COMMAND
+                    if notification == 0 =>
+                {
+                    Some(id)
+                }
                 _ => None,
             }
         }
@@ -316,7 +413,10 @@ impl Toolbar {
                 control(parent, CLOSE_VIEW, w!("BUTTON"), w!("Close tab"), 0, 0)?,
                 95,
             ),
-            (control(parent, REOPEN_VIEW, w!("BUTTON"), w!("Reopen"), 0, 0)?, 75),
+            (
+                control(parent, REOPEN_VIEW, w!("BUTTON"), w!("Reopen"), 0, 0)?,
+                75,
+            ),
         ];
         let address = control(
             parent,
@@ -336,10 +436,38 @@ impl Toolbar {
         )?;
         let status = control(parent, STATUS, w!("STATIC"), w!("Ready"), 0, 0)?;
         let bookmark = control(parent, TOGGLE_BOOKMARK, w!("BUTTON"), w!("Bookmark"), 0, 0)?;
-        let bookmarks = control(parent, BOOKMARKS, w!("COMBOBOX"), w!(""), CBS_DROPDOWNLIST as u32, 0)?;
-        let history = control(parent, HISTORY, w!("COMBOBOX"), w!(""), CBS_DROPDOWNLIST as u32, 0)?;
-        let clear_history = control(parent, CLEAR_HISTORY, w!("BUTTON"), w!("Clear history"), 0, 0)?;
-        let workspace = control(parent, WORKSPACE, w!("COMBOBOX"), w!(""), CBS_DROPDOWNLIST as u32, 0)?;
+        let bookmarks = control(
+            parent,
+            BOOKMARKS,
+            w!("COMBOBOX"),
+            w!(""),
+            CBS_DROPDOWNLIST as u32,
+            0,
+        )?;
+        let history = control(
+            parent,
+            HISTORY,
+            w!("COMBOBOX"),
+            w!(""),
+            CBS_DROPDOWNLIST as u32,
+            0,
+        )?;
+        let clear_history = control(
+            parent,
+            CLEAR_HISTORY,
+            w!("BUTTON"),
+            w!("Clear history"),
+            0,
+            0,
+        )?;
+        let workspace = control(
+            parent,
+            WORKSPACE,
+            w!("COMBOBOX"),
+            w!(""),
+            CBS_DROPDOWNLIST as u32,
+            0,
+        )?;
         for label in crate::workspace::WORKSPACES {
             let text = wide(label);
             unsafe { SendMessageW(workspace, CB_ADDSTRING, 0, text.as_ptr() as LPARAM) };
@@ -348,12 +476,32 @@ impl Toolbar {
         let move_workspace = control(parent, MOVE_WORKSPACE, w!("BUTTON"), w!("Move tab"), 0, 0)?;
         let pin_tab = control(parent, PIN_TAB, w!("BUTTON"), w!("Pin"), 0, 0)?;
         let duplicate_tab = control(parent, DUPLICATE_TAB, w!("BUTTON"), w!("Duplicate"), 0, 0)?;
-        let record_history = control(parent, RECORD_HISTORY, w!("BUTTON"), w!("History: on"), 0, 0)?;
+        let record_history = control(
+            parent,
+            RECORD_HISTORY,
+            w!("BUTTON"),
+            w!("History: on"),
+            0,
+            0,
+        )?;
         let console_button = control(parent, CONSOLE, w!("BUTTON"), w!("Console"), 0, 0)?;
-        let console_text = control(parent, CONSOLE_TEXT, w!("EDIT"), w!(""),
-            ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32 | WS_VSCROLL, WS_EX_CLIENTEDGE)?;
+        let console_text = control(
+            parent,
+            CONSOLE_TEXT,
+            w!("EDIT"),
+            w!(""),
+            ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32 | WS_VSCROLL,
+            WS_EX_CLIENTEDGE,
+        )?;
         let split_button = control(parent, SPLIT_TOGGLE, w!("BUTTON"), w!("Split"), 0, 0)?;
-        let split_address = control(parent, SPLIT_ADDRESS, w!("EDIT"), w!("about:blank"), ES_AUTOHSCROLL as u32, WS_EX_CLIENTEDGE)?;
+        let split_address = control(
+            parent,
+            SPLIT_ADDRESS,
+            w!("EDIT"),
+            w!("about:blank"),
+            ES_AUTOHSCROLL as u32,
+            WS_EX_CLIENTEDGE,
+        )?;
         let split_go = control(parent, SPLIT_GO, w!("BUTTON"), w!("Split: Go"), 0, 0)?;
         unsafe {
             ShowWindow(console_text, SW_HIDE);
@@ -363,27 +511,79 @@ impl Toolbar {
         let settings = control(parent, SETTINGS, w!("BUTTON"), w!("Settings"), 0, 0)?;
         let settings_buttons = [
             control(parent, CLEAR_CACHE, w!("BUTTON"), w!("Clear cache"), 0, 0)?,
-            control(parent, CLEAR_SITE_DATA, w!("BUTTON"), w!("Clear cookies/storage"), 0, 0)?,
-            control(parent, TEMPORARY_WINDOW, w!("BUTTON"), w!("Temporary window"), 0, 0)?,
+            control(
+                parent,
+                CLEAR_SITE_DATA,
+                w!("BUTTON"),
+                w!("Clear cookies/storage"),
+                0,
+                0,
+            )?,
+            control(
+                parent,
+                TEMPORARY_WINDOW,
+                w!("BUTTON"),
+                w!("Temporary window"),
+                0,
+                0,
+            )?,
             control(parent, NETWORK_LOG, w!("BUTTON"), w!("Requests: off"), 0, 0)?,
             control(parent, DOM_OUTLINE, w!("BUTTON"), w!("DOM outline"), 0, 0)?,
         ];
         let split_controls = [
             control(parent, SPLIT_NARROWER, w!("BUTTON"), w!("Left -"), 0, 0)?,
             control(parent, SPLIT_WIDER, w!("BUTTON"), w!("Left +"), 0, 0)?,
-            control(parent, SPLIT_COPY_TAB, w!("BUTTON"), w!("Copy to split"), 0, 0)?,
+            control(
+                parent,
+                SPLIT_COPY_TAB,
+                w!("BUTTON"),
+                w!("Copy to split"),
+                0,
+                0,
+            )?,
             control(parent, SPLIT_SWAP, w!("BUTTON"), w!("Swap sides"), 0, 0)?,
         ];
-        for window in settings_buttons.into_iter().chain(split_controls) { unsafe { ShowWindow(window, SW_HIDE) }; }
+        for window in settings_buttons.into_iter().chain(split_controls) {
+            unsafe { ShowWindow(window, SW_HIDE) };
+        }
         // SS_NOTIFY makes the static gutter participate in mouse hit testing.
-        let divider = control(parent, DIVIDER, w!("STATIC"), w!(""), 0x0100, WS_EX_CLIENTEDGE)?;
-        unsafe { ShowWindow(divider, SW_HIDE); }
+        let divider = control(
+            parent,
+            DIVIDER,
+            w!("STATIC"),
+            w!(""),
+            0x0100,
+            WS_EX_CLIENTEDGE,
+        )?;
+        unsafe {
+            ShowWindow(divider, SW_HIDE);
+        }
         let parent_subclass = Subclass::install(parent, proxy.clone())?;
         let mut control_subclasses = Vec::new();
-        for window in std::iter::once(address).chain(std::iter::once(views))
-            .chain([bookmark, bookmarks, history, clear_history, workspace, move_workspace, pin_tab, duplicate_tab, record_history, console_button, console_text, split_button, split_address, split_go, settings])
-            .chain(settings_buttons).chain(split_controls).chain([divider])
-            .chain(buttons.iter().map(|(window, _)| *window)) {
+        for window in std::iter::once(address)
+            .chain(std::iter::once(views))
+            .chain([
+                bookmark,
+                bookmarks,
+                history,
+                clear_history,
+                workspace,
+                move_workspace,
+                pin_tab,
+                duplicate_tab,
+                record_history,
+                console_button,
+                console_text,
+                split_button,
+                split_address,
+                split_go,
+                settings,
+            ])
+            .chain(settings_buttons)
+            .chain(split_controls)
+            .chain([divider])
+            .chain(buttons.iter().map(|(window, _)| *window))
+        {
             control_subclasses.push(Subclass::install(window, proxy.clone())?);
         }
         Ok(Self {
@@ -397,11 +597,26 @@ impl Toolbar {
             bookmarks,
             history,
             clear_history,
-            workspace, move_workspace, pin_tab, duplicate_tab, record_history,
-            console_button, console_text, console_visible: false,
-            split_button, split_address, split_go, split_visible: false,
-            settings_visible: false, settings, settings_buttons, split_controls, divider,
-            parent, proxy, strip: BTreeMap::new(),
+            workspace,
+            move_workspace,
+            pin_tab,
+            duplicate_tab,
+            record_history,
+            console_button,
+            console_text,
+            console_visible: false,
+            split_button,
+            split_address,
+            split_go,
+            split_visible: false,
+            settings_visible: false,
+            settings,
+            settings_buttons,
+            split_controls,
+            divider,
+            parent,
+            proxy,
+            strip: BTreeMap::new(),
         })
     }
 
@@ -430,7 +645,13 @@ impl Toolbar {
             move_window(*button, x, scaled(37), scaled(*logical_width), row_height);
             x += scaled(*logical_width) + gap;
         }
-        move_window(self.address, x, scaled(37), (width - x - edge).max(1), row_height);
+        move_window(
+            self.address,
+            x,
+            scaled(37),
+            (width - x - edge).max(1),
+            row_height,
+        );
 
         let bookmark_width = scaled(105);
         let clear_width = scaled(110);
@@ -442,37 +663,82 @@ impl Toolbar {
         move_window(self.bookmarks, bx, y, first, scaled(220));
         let hx = bx + first + gap;
         move_window(self.history, hx, y, available - first, scaled(220));
-        move_window(self.clear_history, width - edge - clear_width, y, clear_width, row_height);
+        move_window(
+            self.clear_history,
+            width - edge - clear_width,
+            y,
+            clear_width,
+            row_height,
+        );
         let mut x = edge;
-        for (window, logical_width) in [(self.workspace, 125), (self.move_workspace, 95),
-            (self.pin_tab, 60), (self.duplicate_tab, 86), (self.record_history, 105), (self.console_button, 80)] {
-            let h = if window == self.workspace { scaled(220) } else { row_height };
+        for (window, logical_width) in [
+            (self.workspace, 125),
+            (self.move_workspace, 95),
+            (self.pin_tab, 60),
+            (self.duplicate_tab, 86),
+            (self.record_history, 105),
+            (self.console_button, 80),
+        ] {
+            let h = if window == self.workspace {
+                scaled(220)
+            } else {
+                row_height
+            };
             move_window(window, x, scaled(101), scaled(logical_width), h);
             x += scaled(logical_width) + gap;
         }
-        move_window(self.status, edge, scaled(165), (width - 2 * edge).max(1), scaled(19));
+        move_window(
+            self.status,
+            edge,
+            scaled(165),
+            (width - 2 * edge).max(1),
+            scaled(19),
+        );
         let mut top = 189;
         if self.settings_visible {
-            let available = (width - 2*edge - 4*gap).max(5);
+            let available = (width - 2 * edge - 4 * gap).max(5);
             let unit = available / 5;
             for (i, window) in self.settings_buttons.iter().enumerate() {
-                move_window(*window, edge + i as i32 * (unit + gap), scaled(top), unit, row_height);
+                move_window(
+                    *window,
+                    edge + i as i32 * (unit + gap),
+                    scaled(top),
+                    unit,
+                    row_height,
+                );
             }
             top += 32;
         }
         if self.split_visible {
             let mut right = width - edge;
-            for (window, logical) in [(self.split_controls[3], 82), (self.split_controls[2], 100), (self.split_controls[1], 66),
-                (self.split_controls[0], 66), (self.split_go, 85)] {
+            for (window, logical) in [
+                (self.split_controls[3], 82),
+                (self.split_controls[2], 100),
+                (self.split_controls[1], 66),
+                (self.split_controls[0], 66),
+                (self.split_go, 85),
+            ] {
                 right -= scaled(logical);
                 move_window(window, right, scaled(top), scaled(logical), row_height);
                 right -= gap;
             }
-            move_window(self.split_address, edge, scaled(top), (right-edge).max(1), row_height);
+            move_window(
+                self.split_address,
+                edge,
+                scaled(top),
+                (right - edge).max(1),
+                row_height,
+            );
             top += 32;
         }
         if self.console_visible {
-            move_window(self.console_text, edge, scaled(top), (width - 2 * edge).max(1), scaled(100));
+            move_window(
+                self.console_text,
+                edge,
+                scaled(top),
+                (width - 2 * edge).max(1),
+                scaled(100),
+            );
             top += 105;
         }
         scaled(top)
@@ -480,14 +746,37 @@ impl Toolbar {
 
     pub fn toggle_settings(&mut self) {
         self.settings_visible = !self.settings_visible;
-        set_text(self.settings, if self.settings_visible { "Hide settings" } else { "Settings" });
+        set_text(
+            self.settings,
+            if self.settings_visible {
+                "Hide settings"
+            } else {
+                "Settings"
+            },
+        );
         for window in self.settings_buttons {
-            unsafe { ShowWindow(window, if self.settings_visible { SW_SHOWNA } else { SW_HIDE }) };
+            unsafe {
+                ShowWindow(
+                    window,
+                    if self.settings_visible {
+                        SW_SHOWNA
+                    } else {
+                        SW_HIDE
+                    },
+                )
+            };
         }
     }
 
     pub fn set_network_recording(&self, enabled: bool) {
-        set_text(self.settings_buttons[3], if enabled { "Requests: on" } else { "Requests: off" });
+        set_text(
+            self.settings_buttons[3],
+            if enabled {
+                "Requests: on"
+            } else {
+                "Requests: off"
+            },
+        );
     }
 
     pub fn place_divider(&self, x: i32, y: i32, width: i32, height: i32) {
@@ -496,42 +785,70 @@ impl Toolbar {
 
     pub fn set_split_visible(&mut self, visible: bool) {
         unsafe {
-            if !visible && GetCapture() == self.divider { ReleaseCapture(); }
+            if !visible && GetCapture() == self.divider {
+                ReleaseCapture();
+            }
             ShowWindow(self.divider, if visible { SW_SHOWNA } else { SW_HIDE });
         }
         self.split_visible = visible;
-        for window in self.split_controls { unsafe { ShowWindow(window, if visible { SW_SHOWNA } else { SW_HIDE }) }; }
-        set_text(self.split_button, if visible { "Close split" } else { "Split" });
+        for window in self.split_controls {
+            unsafe { ShowWindow(window, if visible { SW_SHOWNA } else { SW_HIDE }) };
+        }
+        set_text(
+            self.split_button,
+            if visible { "Close split" } else { "Split" },
+        );
         unsafe {
-            ShowWindow(self.split_address, if visible { SW_SHOWNA } else { SW_HIDE });
+            ShowWindow(
+                self.split_address,
+                if visible { SW_SHOWNA } else { SW_HIDE },
+            );
             ShowWindow(self.split_go, if visible { SW_SHOWNA } else { SW_HIDE });
         }
     }
 
     pub fn split_address(&self) -> String {
         let mut buffer = vec![0; 16_385];
-        let len = unsafe { GetWindowTextW(self.split_address, buffer.as_mut_ptr(), buffer.len() as i32) };
+        let len =
+            unsafe { GetWindowTextW(self.split_address, buffer.as_mut_ptr(), buffer.len() as i32) };
         String::from_utf16_lossy(&buffer[..len.max(0) as usize])
     }
 
-    pub fn set_split_address(&self, address: &str) { set_text(self.split_address, address); }
-    pub fn split_address_has_focus(&self) -> bool { unsafe { GetFocus() == self.split_address } }
+    pub fn set_split_address(&self, address: &str) {
+        set_text(self.split_address, address);
+    }
+    pub fn split_address_has_focus(&self) -> bool {
+        unsafe { GetFocus() == self.split_address }
+    }
 
     pub fn set_console_visible(&mut self, visible: bool) {
         self.console_visible = visible;
-        set_text(self.console_button, if visible { "Hide logs" } else { "Console" });
+        set_text(
+            self.console_button,
+            if visible { "Hide logs" } else { "Console" },
+        );
         unsafe { ShowWindow(self.console_text, if visible { SW_SHOWNA } else { SW_HIDE }) };
     }
 
-    pub fn set_console_text(&self, text: &str) { set_text(self.console_text, text); }
+    pub fn set_console_text(&self, text: &str) {
+        set_text(self.console_text, text);
+    }
 
     pub fn add_tab_button(&mut self, command: u16) -> io::Result<()> {
-        if self.strip.contains_key(&command) { return Err(io::Error::other("Duplicate tab command")); }
+        if self.strip.contains_key(&command) {
+            return Err(io::Error::other("Duplicate tab command"));
+        }
         let window = control(self.parent, command, w!("BUTTON"), w!("New tab"), 0, 0)?;
         unsafe { ShowWindow(window, SW_HIDE) };
         match Subclass::install(window, self.proxy.clone()) {
-            Ok(subclass) => { self.strip.insert(command, (window, subclass)); Ok(()) }
-            Err(error) => { unsafe { DestroyWindow(window) }; Err(error) }
+            Ok(subclass) => {
+                self.strip.insert(command, (window, subclass));
+                Ok(())
+            }
+            Err(error) => {
+                unsafe { DestroyWindow(window) };
+                Err(error)
+            }
         }
     }
 
@@ -552,32 +869,55 @@ impl Toolbar {
         let edge = scaled(5);
         let gap = scaled(4);
         let count = tabs.len().max(1) as i32;
-        let item_width = ((width - 2 * edge - gap * (count - 1)) / count).max(1).min(scaled(220));
+        let item_width = ((width - 2 * edge - gap * (count - 1)) / count)
+            .max(1)
+            .min(scaled(220));
         for (index, (id, label)) in tabs.iter().enumerate() {
             if let Some((window, _)) = self.strip.get(id) {
                 set_text(*window, label);
-                move_window(*window, edge + index as i32 * (item_width + gap), scaled(133), item_width, scaled(28));
+                move_window(
+                    *window,
+                    edge + index as i32 * (item_width + gap),
+                    scaled(133),
+                    item_width,
+                    scaled(28),
+                );
                 unsafe { ShowWindow(*window, SW_SHOWNA) };
             }
         }
     }
 
     pub fn workspace_selection(&self) -> Option<usize> {
-        usize::try_from(unsafe { SendMessageW(self.workspace, CB_GETCURSEL, 0, 0) }).ok()
+        usize::try_from(unsafe { SendMessageW(self.workspace, CB_GETCURSEL, 0, 0) })
+            .ok()
             .filter(|index| *index < crate::workspace::WORKSPACES.len())
     }
 
     pub fn workspace_state(&self, workspace: usize, pinned: bool, record_history: bool) {
         unsafe { SendMessageW(self.workspace, CB_SETCURSEL, workspace, 0) };
         set_text(self.pin_tab, if pinned { "Unpin" } else { "Pin" });
-        set_text(self.record_history, if record_history { "History: on" } else { "History: off" });
+        set_text(
+            self.record_history,
+            if record_history {
+                "History: on"
+            } else {
+                "History: off"
+            },
+        );
     }
 
     pub fn set_bookmarked(&self, bookmarked: bool) {
-        set_text(self.bookmark, if bookmarked { "Unbookmark" } else { "Bookmark" });
+        set_text(
+            self.bookmark,
+            if bookmarked { "Unbookmark" } else { "Bookmark" },
+        );
     }
 
-    pub fn set_library_lists(&self, bookmarks: &[crate::library::Entry], history: &[crate::library::Entry]) {
+    pub fn set_library_lists(
+        &self,
+        bookmarks: &[crate::library::Entry],
+        history: &[crate::library::Entry],
+    ) {
         fill_library_combo(self.bookmarks, "Bookmarks", bookmarks);
         fill_library_combo(self.history, "Recent pages", history);
     }

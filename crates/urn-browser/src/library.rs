@@ -2,10 +2,10 @@
 //! Small browser-owned bookmark and recent-navigation collections.
 //! Full URLs and titles are sensitive data; disk storage is opt-in.
 
+use crate::session_store::{AtomicTextFile, persistable};
 use std::io;
 use std::path::PathBuf;
 use urn_engine::Url;
-use crate::session_store::{AtomicTextFile, persistable};
 
 const BOOKMARKS_LIMIT: usize = 256;
 const HISTORY_LIMIT: usize = 256;
@@ -32,14 +32,22 @@ fn safe_title(title: &str) -> String {
 
 impl Entry {
     fn new(url: &Url, title: Option<&str>) -> Option<Self> {
-        if !eligible(url) { return None; }
-        Some(Self { url: url.clone(), title: safe_title(title.unwrap_or_default()) })
+        if !eligible(url) {
+            return None;
+        }
+        Some(Self {
+            url: url.clone(),
+            title: safe_title(title.unwrap_or_default()),
+        })
     }
 
     pub fn label(&self) -> String {
         let host = self.url.host_str().unwrap_or("Unknown host");
-        if self.title.is_empty() { self.url.as_str().chars().take(120).collect() }
-        else { format!("{host} | {}", self.title) }
+        if self.title.is_empty() {
+            self.url.as_str().chars().take(120).collect()
+        } else {
+            format!("{host} | {}", self.title)
+        }
     }
 }
 
@@ -65,17 +73,25 @@ impl LibraryData {
     }
 
     fn decode(text: &str) -> io::Result<Self> {
-        if text.len() > MAX_BYTES || !text.ends_with('\n') { return Err(bad()); }
+        if text.len() > MAX_BYTES || !text.ends_with('\n') {
+            return Err(bad());
+        }
         let mut lines = text.split_terminator('\n');
-        if lines.next() != Some(HEADER) { return Err(bad()); }
+        if lines.next() != Some(HEADER) {
+            return Err(bad());
+        }
         let mut data = Self::default();
         for line in lines {
             let mut parts = line.splitn(3, '\t');
             let kind = parts.next().ok_or_else(bad)?;
             let raw = parts.next().ok_or_else(bad)?;
             let title = parts.next().ok_or_else(bad)?;
-            if raw.len() > 16_384 || raw.chars().any(|c| c.is_control() || c.is_whitespace())
-                || safe_title(title) != title { return Err(bad()); }
+            if raw.len() > 16_384
+                || raw.chars().any(|c| c.is_control() || c.is_whitespace())
+                || safe_title(title) != title
+            {
+                return Err(bad());
+            }
             let url = Url::parse(raw).map_err(|_| bad())?;
             let entry = Entry::new(&url, Some(title)).ok_or_else(bad)?;
             let (entries, limit) = match kind {
@@ -83,7 +99,9 @@ impl LibraryData {
                 "H" => (&mut data.history, HISTORY_LIMIT),
                 _ => return Err(bad()),
             };
-            if entries.len() >= limit || entries.iter().any(|e| e.url == url) { return Err(bad()); }
+            if entries.len() >= limit || entries.iter().any(|e| e.url == url) {
+                return Err(bad());
+            }
             entries.push(entry);
         }
         Ok(data)
@@ -103,7 +121,9 @@ impl LibraryData {
 
     fn visit(&mut self, entry: Entry) {
         if let Some(index) = self.history.iter().position(|e| e.url == entry.url) {
-            if index == 0 && self.history[0] == entry { return; }
+            if index == 0 && self.history[0] == entry {
+                return;
+            }
             self.history.remove(index);
         }
         self.history.insert(0, entry);
@@ -121,21 +141,35 @@ pub struct Library {
 impl Library {
     /// Without a file path the library exists only for this process.
     pub fn open(path: Option<PathBuf>) -> io::Result<Self> {
-        let Some(path) = path else { return Ok(Self::default()); };
+        let Some(path) = path else {
+            return Ok(Self::default());
+        };
         let file = AtomicTextFile::open(path)?;
-        let data = file.read(MAX_BYTES)?.map(|text| LibraryData::decode(&text))
-            .transpose()?.unwrap_or_default();
-        Ok(Self { data, file: Some(file), dirty: false })
+        let data = file
+            .read(MAX_BYTES)?
+            .map(|text| LibraryData::decode(&text))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Self {
+            data,
+            file: Some(file),
+            dirty: false,
+        })
     }
 
-    pub fn bookmarks(&self) -> &[Entry] { &self.data.bookmarks }
-    pub fn history(&self) -> &[Entry] { &self.data.history }
+    pub fn bookmarks(&self) -> &[Entry] {
+        &self.data.bookmarks
+    }
+    pub fn history(&self) -> &[Entry] {
+        &self.data.history
+    }
     pub fn contains(&self, url: &Url) -> bool {
         self.data.bookmarks.iter().any(|entry| &entry.url == url)
     }
 
     pub fn toggle_bookmark(&mut self, url: &Url, title: Option<&str>) -> io::Result<bool> {
-        let entry = Entry::new(url, title).ok_or_else(|| io::Error::other("Only HTTP(S) pages can be bookmarked"))?;
+        let entry = Entry::new(url, title)
+            .ok_or_else(|| io::Error::other("Only HTTP(S) pages can be bookmarked"))?;
         let added = self.data.toggle(entry)?;
         self.dirty = true;
         Ok(added)
@@ -145,7 +179,9 @@ impl Library {
     /// avoid rebuilding native list controls for duplicate load notifications.
     pub fn visit(&mut self, url: &Url, title: Option<&str>) -> bool {
         if let Some(entry) = Entry::new(url, title) {
-            if self.data.history.first() == Some(&entry) { return false; }
+            if self.data.history.first() == Some(&entry) {
+                return false;
+            }
             self.data.visit(entry);
             self.dirty = true;
             return true;
@@ -202,7 +238,8 @@ mod tests {
         data.visit(entry);
         assert_eq!(LibraryData::decode(&data.encode()).unwrap(), data);
         for text in [
-            "URN-LIBRARY-2\n", "URN-LIBRARY-1\nB\tfile:///C:/private\tX\n",
+            "URN-LIBRARY-2\n",
+            "URN-LIBRARY-1\nB\tfile:///C:/private\tX\n",
             "URN-LIBRARY-1\nB\thttps://user:pass@example.org/\tX\n",
             "URN-LIBRARY-1\nB\thttps://example.org/\tA\tB\n",
             "URN-LIBRARY-1\nH\thttps://example.org/\tA\nH\thttps://example.org/\tB\n",
@@ -216,7 +253,10 @@ mod tests {
     fn history_is_bounded_and_no_implicit_disk_writes() {
         let mut library = Library::default();
         for i in 0..300 {
-            library.visit(&Url::parse(&format!("https://example.org/{i}")).unwrap(), None);
+            library.visit(
+                &Url::parse(&format!("https://example.org/{i}")).unwrap(),
+                None,
+            );
         }
         assert_eq!(library.history().len(), HISTORY_LIMIT);
         assert_eq!(library.history()[0].url.path(), "/299");

@@ -22,11 +22,23 @@ pub fn validate_filename(name: &str) -> io::Result<()> {
     {
         return Err(invalid("Unsafe download filename"));
     }
-    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
-    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || ["COM", "LPT"].iter().any(|prefix| stem.strip_prefix(*prefix).is_some_and(|suffix|
-            matches!(suffix, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")))
-    {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(*prefix).is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    }) {
         return Err(invalid("Reserved Windows device filename"));
     }
     Ok(())
@@ -46,34 +58,66 @@ pub struct DownloadSink {
 }
 
 impl DownloadSink {
-    pub fn new(directory: &Path, name: &str, limit: u64, expected: Option<u64>) -> io::Result<Self> {
+    pub fn new(
+        directory: &Path,
+        name: &str,
+        limit: u64,
+        expected: Option<u64>,
+    ) -> io::Result<Self> {
         validate_filename(name)?;
         if limit == 0 || expected.is_some_and(|length| length > limit) {
             return Err(invalid("Invalid download byte limit"));
         }
         let directory = fs::canonicalize(directory)?;
-        if !directory.is_dir() { return Err(invalid("Download destination must be a directory")); }
+        if !directory.is_dir() {
+            return Err(invalid("Download destination must be a directory"));
+        }
         let destination = directory.join(name);
         match fs::symlink_metadata(&destination) {
-            Ok(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Download destination exists")),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "Download destination exists",
+                ));
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
-        let temporary = directory.join(format!(".urn-download-{}-{nonce}.part", std::process::id()));
-        let file = OpenOptions::new().write(true).create_new(true).open(&temporary)?;
-        Ok(Self { temporary, destination, file: Some(file), received: 0, limit, expected, failed: false })
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let temporary =
+            directory.join(format!(".urn-download-{}-{nonce}.part", std::process::id()));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        Ok(Self {
+            temporary,
+            destination,
+            file: Some(file),
+            received: 0,
+            limit,
+            expected,
+            failed: false,
+        })
     }
 
-    pub fn received(&self) -> u64 { self.received }
+    pub fn received(&self) -> u64 {
+        self.received
+    }
 
     /// Once an error occurs the stream cannot be finalized. Enforce bounds
     /// before writing, including an optional trusted response length.
     pub fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
-        if self.failed { return Err(invalid("Download stream has failed")); }
+        if self.failed {
+            return Err(invalid("Download stream has failed"));
+        }
         let count = self.received.checked_add(bytes.len() as u64);
-        let Some(count) = count.filter(|count| *count <= self.limit
-            && self.expected.is_none_or(|expected| *count <= expected)) else {
+        let Some(count) = count.filter(|count| {
+            *count <= self.limit && self.expected.is_none_or(|expected| *count <= expected)
+        }) else {
             self.failed = true;
             return Err(invalid("Download exceeds declared byte limit"));
         };
@@ -102,14 +146,24 @@ impl DownloadSink {
         self.finish_with_quarantine(|path| {
             let mut name = path.as_os_str().to_os_string();
             name.push(":Zone.Identifier");
-            let mut zone = OpenOptions::new().write(true).create_new(true).open(PathBuf::from(name))?;
+            let mut zone = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(PathBuf::from(name))?;
             zone.write_all(b"[ZoneTransfer]\r\nZoneId=3\r\n")?;
             zone.sync_all()
         })
     }
 
-    pub(crate) fn finish_with_quarantine(mut self, quarantine: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
-        if self.failed || self.expected.is_some_and(|expected| expected != self.received) {
+    pub(crate) fn finish_with_quarantine(
+        mut self,
+        quarantine: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<PathBuf> {
+        if self.failed
+            || self
+                .expected
+                .is_some_and(|expected| expected != self.received)
+        {
             return Err(invalid("Incomplete or failed download"));
         }
         let file = self.file.take().expect("open sink");
@@ -137,23 +191,49 @@ mod tests {
     struct Directory(PathBuf);
     impl Directory {
         fn new() -> Self {
-            let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-            let path = std::env::temp_dir().join(format!("urn-download-test-{}-{nonce}", std::process::id()));
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir()
+                .join(format!("urn-download-test-{}-{nonce}", std::process::id()));
             fs::create_dir(&path).unwrap();
             Self(path)
         }
     }
     impl Drop for Directory {
-        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
     fn rejects_windows_paths_devices_and_spoofing() {
-        for name in ["", ".", "..", "../file", r"C:\file", r"\\server\share", "x:stream",
-            "x.", "x ", "NUL.txt", "COM1.txt", "LPT².txt", "CONIN$", "x\u{202e}exe", "x\0"] {
+        for name in [
+            "",
+            ".",
+            "..",
+            "../file",
+            r"C:\file",
+            r"\\server\share",
+            "x:stream",
+            "x.",
+            "x ",
+            "NUL.txt",
+            "COM1.txt",
+            "LPT².txt",
+            "CONIN$",
+            "x\u{202e}exe",
+            "x\0",
+        ] {
             assert!(validate_filename(name).is_err(), "{name:?}");
         }
-        for name in ["file.txt", "archive.tar.gz", "Résumé.pdf", "report 2026.txt"] {
+        for name in [
+            "file.txt",
+            "archive.tar.gz",
+            "Résumé.pdf",
+            "report 2026.txt",
+        ] {
             assert!(validate_filename(name).is_ok(), "{name:?}");
         }
     }
@@ -182,7 +262,10 @@ mod tests {
         let dir = Directory::new();
         let mut sink = DownloadSink::new(&dir.0, "marked.bin", 8, Some(2)).unwrap();
         sink.append(b"ok").unwrap();
-        assert!(sink.finish_with_quarantine(|_| Err(io::Error::other("quarantine failed"))).is_err());
+        assert!(
+            sink.finish_with_quarantine(|_| Err(io::Error::other("quarantine failed")))
+                .is_err()
+        );
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
     }
 
@@ -195,7 +278,10 @@ mod tests {
         let path = sink.finish_quarantined().unwrap();
         let mut stream = path.as_os_str().to_os_string();
         stream.push(":Zone.Identifier");
-        assert_eq!(fs::read(PathBuf::from(stream)).unwrap(), b"[ZoneTransfer]\r\nZoneId=3\r\n");
+        assert_eq!(
+            fs::read(PathBuf::from(stream)).unwrap(),
+            b"[ZoneTransfer]\r\nZoneId=3\r\n"
+        );
     }
 
     #[test]

@@ -11,21 +11,35 @@ impl TempRoot {
     pub fn create(parent: &Path) -> io::Result<Self> {
         let parent = std::fs::canonicalize(parent)?;
         if !parent.is_dir() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "temporary parent is not a directory"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "temporary parent is not a directory",
+            ));
         }
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_nanos();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
         for attempt in 0..32 {
-            let path = parent.join(format!("urn-temporary-{}-{nonce}-{attempt}", std::process::id()));
+            let path = parent.join(format!(
+                "urn-temporary-{}-{nonce}-{attempt}",
+                std::process::id()
+            ));
             match std::fs::create_dir(&path) {
                 Ok(()) => return Ok(Self(Some(path))),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
             }
         }
-        Err(io::Error::new(io::ErrorKind::AlreadyExists, "temporary directory name collision"))
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "temporary directory name collision",
+        ))
     }
 
-    pub fn path(&self) -> &Path { self.0.as_deref().expect("owned temporary root") }
+    pub fn path(&self) -> &Path {
+        self.0.as_deref().expect("owned temporary root")
+    }
 
     pub fn cleanup(mut self) -> io::Result<()> {
         let path = self.0.take().expect("owned temporary root");
@@ -49,9 +63,12 @@ impl Drop for TempRoot {
 pub fn supervise(executable: io::Result<PathBuf>) -> io::Result<std::process::ExitStatus> {
     let root = TempRoot::create(&std::env::temp_dir())?;
     let mut command = std::process::Command::new(executable?);
-    command.arg("--temporary-window")
-        .env("TEMP", root.path()).env("TMP", root.path())
-        .env_remove("URN_SESSION_FILE").env_remove("URN_LIBRARY_FILE")
+    command
+        .arg("--temporary-window")
+        .env("TEMP", root.path())
+        .env("TMP", root.path())
+        .env_remove("URN_SESSION_FILE")
+        .env_remove("URN_LIBRARY_FILE")
         .env_remove("URN_SITE_PROFILE_DIR");
     let result = command.status();
     // Even if spawn fails or the host crashes, attempt removal. Surviving

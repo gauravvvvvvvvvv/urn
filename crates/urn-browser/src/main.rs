@@ -1,36 +1,36 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Experimental original-fetch consumer is opt-in in the native UI.
-#[cfg(any(test, all(windows, feature = "original-fetch-consumer")))]
-mod download_sink;
-#[cfg(any(test, all(windows, feature = "original-fetch-consumer")))]
-mod download_receiver;
-#[cfg(all(windows, feature = "original-fetch-consumer"))]
-mod original_fetch_consumer;
 #[cfg(all(windows, feature = "original-fetch-consumer"))]
 mod download_consent;
+#[cfg(any(test, all(windows, feature = "original-fetch-consumer")))]
+mod download_receiver;
+#[cfg(any(test, all(windows, feature = "original-fetch-consumer")))]
+mod download_sink;
+#[cfg(all(windows, feature = "original-fetch-consumer"))]
+mod original_fetch_consumer;
 // Isolated tests only: never expose real credentials to the unsandboxed preview.
 #[cfg(all(test, windows))]
 mod credential_vault;
 
-#[cfg(any(windows, test))]
-mod workspace;
-#[cfg(any(windows, test))]
-mod temporary_root;
-#[cfg(any(windows, test))]
-mod split_layout;
-#[cfg(any(windows, test))]
-mod console_log;
 #[cfg(windows)]
 mod browser_model;
+#[cfg(any(windows, test))]
+mod console_log;
 #[cfg(windows)]
 mod library;
 #[cfg(windows)]
 mod session_store;
+#[cfg(any(windows, test))]
+mod split_layout;
+#[cfg(any(windows, test))]
+mod temporary_root;
 #[cfg(windows)]
 mod toolbar;
 #[cfg(windows)]
 mod windows;
+#[cfg(any(windows, test))]
+mod workspace;
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
@@ -83,7 +83,9 @@ fn main() -> std::process::ExitCode {
                 return std::process::ExitCode::FAILURE;
             }
         }
-    } else { None };
+    } else {
+        None
+    };
     let result = windows::run(temporary);
     if let Some(root) = root {
         if let Err(error) = root.cleanup() {
