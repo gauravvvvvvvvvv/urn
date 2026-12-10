@@ -349,6 +349,10 @@ export component MainWindow inherits Window {
     in property <string> committed-address;
     in property <string> displayed-tab;
     in property <[BookmarkTile]> bookmarks;
+    in property <[AddressSuggestion]> recent-pages;
+    in property <bool> record-history: true;
+    callback clear-history();
+    callback history-recording-changed(bool);
     in property <bool> profile-available;
     in property <bool> is-bookmarked;
     in property <int> blocked-requests;
@@ -662,7 +666,7 @@ export component MainWindow inherits Window {
                 x: Math.max(0px, root.width - 248px);
                 y: 44px;
                 width: 232px;
-                height: 244px;
+                height: 280px;
                 Rectangle {
                     background: (ChromeTheme.light ? #ffffff : #171f29);
                     border-color: (ChromeTheme.light ? #b4c4d7 : #344454);
@@ -673,6 +677,7 @@ export component MainWindow inherits Window {
                         spacing: 5px;
                         ActionButton { label: "New tab"; clicked => { browser-menu.close(); root.new-tab(); } }
                         ActionButton { label: "Reopen closed tab"; clicked => { browser-menu.close(); root.browser-action("reopen"); } }
+                        ActionButton { label: "History"; clicked => { browser-menu.close(); history-panel.show(); } }
                         HorizontalLayout {
                             spacing: 4px;
                             ActionButton { label: "−"; accessible-label: "Zoom out"; clicked => { root.browser-action("zoom-out"); } }
@@ -684,6 +689,69 @@ export component MainWindow inherits Window {
                             clicked => { browser-menu.close(); root.tab-layout-changed(!root.vertical-tabs, root.collapsed-tabs); }
                         }
                         ActionButton { label: root.user-fullscreen ? "Exit fullscreen" : "Fullscreen"; clicked => { browser-menu.close(); root.browser-action("fullscreen"); } }
+                    }
+                }
+            }
+            history-panel := PopupWindow {
+                close-policy: close-on-click-outside;
+                x: Math.max(0px, root.width - 390px);
+                y: 44px;
+                width: Math.min(374px, root.width - 16px);
+                height: Math.min(420px, root.height - 100px);
+                Rectangle {
+                    background: ChromeTheme.light ? #ffffff : #171f29;
+                    border-color: ChromeTheme.light ? #b4c4d7 : #344454;
+                    border-width: 1px;
+                    border-radius: 12px;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Text { text: "Recent history"; font-weight: 650; color: ChromeTheme.light ? #142337 : #eef3fa; }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            ActionButton {
+                                label: root.record-history ? "Pause recording" : "Resume recording";
+                                clicked => { root.history-recording-changed(!root.record-history); }
+                            }
+                            ActionButton {
+                                label: "Clear history";
+                                enabled: root.recent-pages.length > 0;
+                                clicked => { root.clear-history(); }
+                            }
+                        }
+                        if root.recent-pages.length == 0: Text {
+                            text: "No completed fixture visits";
+                            color: ChromeTheme.light ? #40536a : #a9b8cb;
+                        }
+                        Flickable {
+                            vertical-stretch: 1;
+                            viewport-width: self.width;
+                            viewport-height: Math.max(self.height, root.recent-pages.length * 36px);
+                            VerticalLayout {
+                                width: parent.viewport-width;
+                                height: root.recent-pages.length * 36px;
+                                spacing: 2px;
+                                for entry in root.recent-pages: Rectangle {
+                                    height: 34px;
+                                    border-radius: 5px;
+                                    background: history-hit.has-hover ? (ChromeTheme.light ? #dce7f2 : #263746) : transparent;
+                                    accessible-role: button;
+                                    accessible-label: entry.label;
+                                    accessible-action-default => { history-panel.close(); root.navigate(entry.address); }
+                                    Text {
+                                        x: 6px;
+                                        width: parent.width - 12px;
+                                        text: entry.label;
+                                        color: ChromeTheme.light ? #142337 : #eef3fa;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                    }
+                                    history-hit := TouchArea {
+                                        clicked => { history-panel.close(); root.navigate(entry.address); }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
