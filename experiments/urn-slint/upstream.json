@@ -1,0 +1,63 @@
+{
+  "repository": "https://github.com/KaykCaputo/hermes-browser",
+  "revision": "9c2ca7b365223f4e7c732147889b7da2fd252446",
+  "license": "MPL-2.0",
+  "files": [
+    {
+      "path": "crates/talaria-core/src/lib.rs",
+      "blob": "6166c27845d71080c5712ad029f599522ae5429a"
+    },
+    {
+      "path": "crates/talaria-core/src/address.rs",
+      "blob": "418932befcc3e3a6f59b29796e22452bead5ddf4"
+    },
+    {
+      "path": "crates/talaria-core/src/browser.rs",
+      "blob": "eda2d0a061b7831dd08823765d7493f745dd8158"
+    },
+    {
+      "path": "crates/talaria-core/src/controller.rs",
+      "blob": "e2e09514e8f3f75dab169e3818abf44a59bd9c0d"
+    },
+    {
+      "path": "crates/talaria-core/src/input.rs",
+      "blob": "95e21f944a983a5a0c992c48a67cc6c40af501a7"
+    },
+    {
+      "path": "crates/talaria-core/src/page_icon.rs",
+      "blob": "c27f8906f370eb25bbe00c9ec10bc4f64ef0206c"
+    },
+    {
+      "path": "crates/talaria-core/src/tab.rs",
+      "blob": "8b405a4c390780bcee57d697e381c4e9a9720a16"
+    },
+    {
+      "path": "crates/talaria-core/src/web_view.rs",
+      "blob": "5f5c2102bfe3d4e8640788de0fe11289f44c85ee"
+    },
+    {
+      "path": "crates/talaria-core/tests/address_resolution.rs",
+      "blob": "2ab99f44b0f4a52023020f942dc46ce8ce1b9d1b"
+    },
+    {
+      "path": "crates/talaria-core/tests/browser_controller.rs",
+      "blob": "f8d029359825dc4940e74660b9eb2632af95f835"
+    },
+    {
+      "path": "crates/talaria-core/tests/browser_state.rs",
+      "blob": "cd4755e12f89a4b4bd93e79e64da2aea183905ac"
+    },
+    {
+      "path": "crates/talaria-core/tests/web_view_dispatch.rs",
+      "blob": "2d17f82ebbec1e71bda459ffb8a4930dd3dde20a"
+    },
+    {
+      "path": "crates/hermes-ui/ui/main-window.slint",
+      "blob": "72946e05f866ade45c5875d92fd237d0f4a68c90"
+    },
+    {
+      "path": "apps/hermes-desktop/src/main.rs",
+      "blob": "7df2a3bb94cdd3177d039fcba4c5edeb0ec5d389"
+    }
+  ]
+}

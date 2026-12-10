@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: MPL-2.0
+// Adapted from Hermes Browser / Talaria, Copyright Kayk Caputo and contributors.
+use talaria_core::{BrowserEvent, BrowserState, LoadState, PageIcon};
+
+#[test]
+fn default_state_describes_the_initial_page() {
+    let state = BrowserState::default();
+
+    assert_eq!(state.page_title(), "New Tab");
+    assert_eq!(state.url(), "");
+    assert_eq!(state.page_icon(), None);
+    assert_eq!(state.load_state(), &LoadState::Idle);
+    assert!(!state.can_go_back());
+    assert!(!state.can_go_forward());
+}
+
+#[test]
+fn address_changed_replaces_the_current_url() {
+    let mut state = BrowserState::default();
+
+    state.apply(BrowserEvent::AddressChanged {
+        url: "https://example.com".to_owned(),
+    });
+
+    assert_eq!(state.url(), "https://example.com");
+}
+
+#[test]
+fn page_title_changed_uses_the_received_title() {
+    let mut state = BrowserState::default();
+
+    state.apply(BrowserEvent::PageTitleChanged {
+        title: Some("Example Domain".to_owned()),
+    });
+
+    assert_eq!(state.page_title(), "Example Domain");
+}
+
+#[test]
+fn page_icon_changed_uses_the_received_icon() {
+    let mut state = BrowserState::default();
+    let icon =
+        PageIcon::from_rgba(1, 1, vec![10, 20, 30, 255]).expect("the test icon should be valid");
+
+    state.apply(BrowserEvent::PageIconChanged {
+        icon: Some(icon.clone()),
+    });
+
+    assert_eq!(state.page_icon(), Some(&icon));
+}
+
+#[test]
+fn page_icon_can_be_cleared() {
+    let mut state = BrowserState::default();
+    let icon =
+        PageIcon::from_rgba(1, 1, vec![10, 20, 30, 255]).expect("the test icon should be valid");
+
+    state.apply(BrowserEvent::PageIconChanged { icon: Some(icon) });
+    state.apply(BrowserEvent::PageIconChanged { icon: None });
+
+    assert_eq!(state.page_icon(), None);
+}
+
+#[test]
+fn navigating_to_a_different_address_clears_the_previous_icon() {
+    let mut state = BrowserState::default();
+    let icon =
+        PageIcon::from_rgba(1, 1, vec![10, 20, 30, 255]).expect("the test icon should be valid");
+
+    state.apply(BrowserEvent::PageIconChanged { icon: Some(icon) });
+    state.apply(BrowserEvent::AddressChanged {
+        url: "https://example.com".to_owned(),
+    });
+
+    assert_eq!(state.page_icon(), None);
+}
+
+#[test]
+fn receiving_the_same_address_preserves_the_current_icon() {
+    let mut state = BrowserState::default();
+    let icon =
+        PageIcon::from_rgba(1, 1, vec![10, 20, 30, 255]).expect("the test icon should be valid");
+
+    state.apply(BrowserEvent::AddressChanged {
+        url: "https://example.com".to_owned(),
+    });
+    state.apply(BrowserEvent::PageIconChanged {
+        icon: Some(icon.clone()),
+    });
+    state.apply(BrowserEvent::AddressChanged {
+        url: "https://example.com".to_owned(),
+    });
+
+    assert_eq!(state.page_icon(), Some(&icon));
+}
+
+#[test]
+fn same_origin_routes_keep_the_icon_until_a_new_site_is_opened() {
+    let mut state = BrowserState::default();
+    let icon = PageIcon::from_rgba(1, 1, vec![1, 2, 3, 255]).unwrap();
+    state.apply(BrowserEvent::AddressChanged {
+        url: "https://example.org/".into(),
+    });
+    state.apply(BrowserEvent::PageIconChanged {
+        icon: Some(icon.clone()),
+    });
+    state.apply(BrowserEvent::AddressChanged {
+        url: "https://example.org/watch?v=2".into(),
+    });
+    assert_eq!(state.page_icon(), Some(&icon));
+    state.apply(BrowserEvent::AddressChanged {
+        url: "https://example.net/".into(),
+    });
+    assert_eq!(state.page_icon(), None);
+}
+
+#[test]
+fn missing_page_title_restores_the_default_title() {
+    let mut state = BrowserState::default();
+
+    state.apply(BrowserEvent::PageTitleChanged {
+        title: Some("Example Domain".to_owned()),
+    });
+    state.apply(BrowserEvent::PageTitleChanged { title: None });
+
+    assert_eq!(state.page_title(), "New Tab");
+}
+
+#[test]
+fn blank_page_title_restores_the_default_title() {
+    let mut state = BrowserState::default();
+
+    state.apply(BrowserEvent::PageTitleChanged {
+        title: Some("   ".to_owned()),
+    });
+
+    assert_eq!(state.page_title(), "New Tab");
+}
+
+#[test]
+fn load_state_changed_replaces_the_current_load_state() {
+    let mut state = BrowserState::default();
+
+    state.apply(BrowserEvent::LoadStateChanged {
+        state: LoadState::Loading,
+    });
+
+    assert_eq!(state.load_state(), &LoadState::Loading);
+}
+
+#[test]
+fn navigation_failure_preserves_its_error_message() {
+    let mut state = BrowserState::default();
+
+    state.apply(BrowserEvent::LoadStateChanged {
+        state: LoadState::Failed {
+            message: "The connection was refused.".to_owned(),
+        },
+    });
+
+    assert_eq!(
+        state.load_state(),
+        &LoadState::Failed {
+            message: "The connection was refused.".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn history_changed_updates_both_navigation_directions() {
+    let mut state = BrowserState::default();
+
+    state.apply(BrowserEvent::HistoryChanged {
+        can_go_back: true,
+        can_go_forward: false,
+    });
+
+    assert!(state.can_go_back());
+    assert!(!state.can_go_forward());
+}
