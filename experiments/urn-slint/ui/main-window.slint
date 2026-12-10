@@ -359,6 +359,9 @@ export component MainWindow inherits Window {
     in property <[string]> download-log;
     callback start-download(string);
     callback cancel-download();
+    in property <bool> pending-attachment;
+    callback save-pending-attachment();
+    public function show-downloads() { download-panel.show(); }
     callback clear-download-log();
     in property <bool> profile-available;
     in property <bool> is-bookmarked;
@@ -716,7 +719,7 @@ export component MainWindow inherits Window {
                         spacing: 8px;
                         Text { text: "Downloads"; font-weight: 650; color: ChromeTheme.light ? #142337 : #eef3fa; }
                         Text {
-                            text: root.downloads-available ? "Direct fixture attachments only (64 MiB max). Enter an attachment URL, then choose a new file." : "Direct attachments require the owned-download build.";
+                            text: root.downloads-available ? "Website attachments are captured from the original response (64 MiB max). You can also enter a direct fixture attachment URL." : "Direct attachments require the owned-download build.";
                             color: ChromeTheme.light ? #40536a : #a9b8cb;
                             wrap: word-wrap;
                         }
@@ -754,6 +757,10 @@ export component MainWindow inherits Window {
                                 enabled: root.download-active;
                                 clicked => { root.cancel-download(); }
                             }
+                        }
+                        if root.pending-attachment: ActionButton {
+                            label: "Save received attachment";
+                            clicked => { root.save-pending-attachment(); }
                         }
                         Text {
                             text: root.download-status;
