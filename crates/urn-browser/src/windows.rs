@@ -374,6 +374,7 @@ impl Host {
             false
         };
         let config = EngineConfig {
+            native_context_menus: true,
             #[cfg(feature = "local-debugger")]
             document_inspector_confirmed: document_inspector,
             independent_surface_limit: stable_tabs.then_some(8),
@@ -1953,6 +1954,25 @@ impl Host {
         Ok(())
     }
 
+    fn show_context_menus(&mut self) {
+        // Only a foreground, visible native surface can show a menu.
+        // Unselected and minimized documents cannot leave a queued popup.
+        let primary = self.active_id().map(|id| (id, self.page.clone(), !self.occluded));
+        let secondary = self.split.as_ref().map(|pane| (pane.id, pane.window.clone(), !pane.occluded && !pane.crashed));
+        for (id, window, visible) in primary.into_iter().chain(secondary) {
+            let Some(prompt) = self.engine.context_menu(id) else { continue; };
+            let selection = if visible && !self.minimized {
+                match (toolbar::hwnd(&self.parent), toolbar::hwnd(&window)) {
+                    (Ok(owner), Ok(surface)) => crate::native_menu::choose(owner, surface, &prompt),
+                    _ => None,
+                }
+            } else { None };
+            if let Err(error) = self.engine.resolve_context_menu(id, prompt.token, selection) {
+                self.toolbar.status(&error.to_string());
+            }
+        }
+    }
+
     fn poll(&mut self, event_loop: &ActiveEventLoop) {
         for event in self.engine.poll() {
             match event {
@@ -2227,6 +2247,7 @@ impl Host {
                 Err(error) => self.toolbar.status(&error.to_string()),
             }
         }
+        self.show_context_menus();
         self.persist_session();
         if self.library_dirty {
             self.refresh_library();

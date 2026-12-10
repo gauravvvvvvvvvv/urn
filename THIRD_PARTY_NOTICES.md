@@ -9,3 +9,7 @@ No proprietary browser code, proprietary DRM, or filter list is included. The lo
 ## Firefox navigation artwork
 
 The original SVG files in `crates/urn-browser/assets/firefox/` are copied from Mozilla gecko-dev at [5836a062726f715fda621338a17b51aff30d0a8c](https://github.com/mozilla/gecko-dev/tree/5836a062726f715fda621338a17b51aff30d0a8c), under MPL-2.0. Original license headers are preserved; provenance.json records original paths and Git blob hashes. The .alpha files are 16-by-16 alpha rasterizations of the paths, rendered with CairoSVG; native buttons use the system button text color. No Firefox logos or branding are used.
+
+## Native page context menu
+
+The browser's page menu uses Servo's existing context-menu item model and original action objects, following the MPL-2.0 reference shell [dialog implementation](https://github.com/servo/servo/blob/4e136d8ef31b7c4748fbfac606ca463f3efd7537/ports/servoshell/desktop/dialog.rs). URN adapts presentation to Win32 native menus without implementing alternate page actions or JavaScript injection. Windows runtime verification is required.

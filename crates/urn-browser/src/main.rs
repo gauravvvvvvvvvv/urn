@@ -28,6 +28,8 @@ mod temporary_root;
 #[cfg(windows)]
 mod native_icons;
 #[cfg(windows)]
+mod native_menu;
+#[cfg(windows)]
 mod toolbar;
 #[cfg(windows)]
 mod windows;
