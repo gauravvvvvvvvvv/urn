@@ -309,6 +309,28 @@ impl BrowserController {
         self.command_queue.pop_front()
     }
 
+    /// Defer a command without moving it behind later input/navigation.
+    pub fn defer_command(&mut self, command: TabCommand) -> bool {
+        if !self.tabs.iter().any(|tab| tab.id() == command.tab_id()) {
+            return false;
+        }
+        self.command_queue.push_front(command);
+        true
+    }
+
+    /// Consume only the leading navigation for an uncreated view. Never
+    /// overtake other commands destined for that same view.
+    pub fn take_leading_navigation(&mut self, tab: TabId) -> Option<String> {
+        let index = self.command_queue.iter().position(|queued| queued.tab_id() == tab)?;
+        if !matches!(self.command_queue.get(index)?.command(), BrowserCommand::Navigate { .. }) {
+            return None;
+        }
+        match self.command_queue.remove(index)?.into_command() {
+            BrowserCommand::Navigate { url } => Some(url),
+            _ => unreachable!("matched navigation"),
+        }
+    }
+
     pub fn has_pending_commands(&self) -> bool {
         !self.command_queue.is_empty()
     }
