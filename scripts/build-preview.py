@@ -4,6 +4,7 @@
 import argparse
 from datetime import datetime, timezone
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -143,11 +144,12 @@ def build(profile, allow_network, refresh_lock, log, features, servo_source, con
     return exe, angle
 
 
-def test_browser(profile, angle, allow_network, log, features, config):
+def test_browser(profile, angle, allow_network, log, features, config, media_files=None):
     env = os.environ.copy()
     env.setdefault("CARGO_BUILD_JOBS", "1")
     env.setdefault("CARGO_TARGET_DIR", str(ENGINE / "target"))
-    env["PATH"] = str(angle) + os.pathsep + env.get("PATH", "")
+    runtime_dirs = sorted({str(path.parent) for path in (media_files or {}).values()})
+    env["PATH"] = os.pathsep.join([str(angle), *runtime_dirs, env.get("PATH", "")])
     cmd = ["cargo", "test", "--locked", "-p", "urn-browser", "--profile", profile]
     cmd.extend(cargo_options(features, config, allow_network))
     print(" ".join(cmd), flush=True)
@@ -162,7 +164,7 @@ def test_browser(profile, angle, allow_network, log, features, config):
         require(proc.wait() == 0, f"Browser unit tests failed; see {log}.")
 
 
-def stage(exe, angle, profile, revision, destination, features, servo_source):
+def stage(exe, angle, profile, revision, destination, features, servo_source, media_files=None):
     published = destination
     destination = published.with_name(published.name + "-staging")
     destination.mkdir()
@@ -180,6 +182,9 @@ def stage(exe, angle, profile, revision, destination, features, servo_source):
     }
     for license_name in ("LICENSE-MIT", "LICENSE-APACHE"):
         sources[f"ipc-channel-{license_name}"] = ENGINE / "upstream/vendor/ipc-channel-0.23.1" / license_name
+    for name, source in (media_files or {}).items():
+        require(name not in sources, f"Media runtime conflicts with staged file: {name}")
+        sources[name] = source
     for name, source in sources.items():
         require(source.is_file(), f"Missing preview resource: {name}")
         shutil.copy2(source, destination / name)
@@ -198,6 +203,7 @@ def stage(exe, angle, profile, revision, destination, features, servo_source):
         "engine_dirty": bool(git(ENGINE, "status", "--porcelain")),
         "profile": profile,
         "features": FEATURES + features,
+        "media_runtime": sorted(media_files or {}),
         "servo_source": "local-combined" if servo_source else "registry-with-vendor-overrides",
         "sha256": hashes,
     }
@@ -206,6 +212,22 @@ def stage(exe, angle, profile, revision, destination, features, servo_source):
         require(digest(destination / name) == checksum, f"Staged checksum mismatch: {name}")
     destination.rename(published)
     print(f"Development preview: {published / 'urn-browser.exe'}", flush=True)
+
+
+def media_runtime(args, servo_source):
+    """Fail before a build if the selected runtime cannot be staged."""
+    if not args.media_gstreamer:
+        require(not args.gst_root and not args.gst_servo_checkout,
+                "GStreamer paths require --media-gstreamer.")
+        return {}
+    require(args.gst_root and (args.gst_servo_checkout or servo_source),
+            "--media-gstreamer requires --gst-root and --gst-servo-checkout (or --servo-source).")
+    helper = ENGINE / "scripts/stage-gstreamer.py"
+    spec = importlib.util.spec_from_file_location("urn_stage_gstreamer", helper)
+    require(spec is not None and spec.loader is not None, "Media staging helper unavailable.")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.browser_runtime_files(args.gst_servo_checkout or servo_source, args.gst_root)
 
 
 def main():
@@ -219,6 +241,11 @@ def main():
     parser.add_argument("--owned-download", action="store_true", help="Build the host-owned download experiment.")
     parser.add_argument("--servo-source", type=Path, help="Patched pinned Servo source checkout for combined builds.")
     parser.add_argument("--servo-config", type=Path, help="Cargo override file generated for --servo-source.")
+    parser.add_argument("--webgl", action="store_true", help="Enable Servo's upstream WebGL backend.")
+    parser.add_argument("--webgpu", action="store_true", help="Enable Servo's upstream WebGPU backend.")
+    parser.add_argument("--media-gstreamer", action="store_true", help="Enable upstream GStreamer media backend and stage its pinned runtime.")
+    parser.add_argument("--gst-root", type=Path, help="Trusted local x64 MSVC GStreamer 1.22.8 SDK/runtime.")
+    parser.add_argument("--gst-servo-checkout", type=Path, help="Checkout containing the pinned upstream packaging inventory.")
     parser.add_argument("--test", action="store_true", help="Run locked browser unit tests using the built ANGLE runtime.")
     args = parser.parse_args()
     require(sys.platform == "win32" and sys.maxsize > 2**32, "Use x64 Python on Windows in the existing compiler shell.")
@@ -227,9 +254,11 @@ def main():
     require(bool(servo_source) == bool(config), "Use --servo-source and --servo-config together.")
     require(not (args.local_debugger or args.owned_download) or servo_source,
             "Local debugger and owned downloads require the reviewed combined Servo source.")
-    features = [name for name in ("persistent-profile", "response-metadata", "local-debugger", "owned-download")
+    features = [name for name in ("persistent-profile", "response-metadata", "local-debugger", "owned-download",
+                                   "webgl", "webgpu", "media-gstreamer")
                 if getattr(args, name.replace("-", "_"))]
     revision = check_engine(features, servo_source)
+    media_files = media_runtime(args, servo_source)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     preview = ROOT / "target/preview"
     preview.mkdir(parents=True, exist_ok=True)
@@ -237,8 +266,8 @@ def main():
                        preview / f"{stamp}.log", features, servo_source, config)
     if args.test:
         test_browser(args.profile, angle, args.allow_network,
-                     preview / f"{stamp}-tests.log", features, config)
-    stage(exe, angle, args.profile, revision, preview / stamp, features, servo_source)
+                     preview / f"{stamp}-tests.log", features, config, media_files)
+    stage(exe, angle, args.profile, revision, preview / stamp, features, servo_source, media_files)
 
 
 if __name__ == "__main__":

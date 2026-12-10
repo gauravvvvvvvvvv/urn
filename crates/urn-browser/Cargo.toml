@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+media-gstreamer = ["urn-engine/media-gstreamer"]
+webgl = ["urn-engine/webgl"]
+webgpu = ["urn-engine/webgpu"]
 default = ["servo-multiprocess", "brave-content-blocking"]
 persistent-profile = ["urn-engine/persistent-profile"]
 local-debugger = ["urn-engine/local-debugger", "dep:serde_json"]
