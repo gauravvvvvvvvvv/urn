@@ -1306,6 +1306,8 @@ impl Host {
             }
         }
         self.toolbar.set_address(url.as_str());
+        // Do not display the requested destination as a committed origin.
+        self.toolbar.set_origin(None);
         self.focus_page()?;
         Ok(())
     }
@@ -1466,6 +1468,7 @@ impl Host {
         self.toolbar
             .set_address(tab.url.as_ref().map_or("about:blank", Url::as_str));
         self.toolbar.status(tab.status);
+        self.toolbar.set_origin(tab.url.as_ref().filter(|_| !tab.awaiting_initial_url && !tab.restore_pending));
         self.toolbar.set_zoom(tab.zoom, !tab.crashed);
         self.toolbar
             .set_history(tab.back && !tab.crashed, tab.forward && !tab.crashed);
@@ -1632,6 +1635,15 @@ impl Host {
             }
             toolbar::FOCUS_ADDRESS => self.toolbar.focus_address(),
             toolbar::SEARCH_ADDRESS => self.toolbar.focus_search(),
+            toolbar::REVERT_ADDRESS => {
+                let tab = &self.views[self.active.expect("active view")];
+                self.toolbar.set_address(tab.url.as_ref().map_or("about:blank", Url::as_str));
+                self.focus_page()?;
+            }
+            toolbar::TOGGLE_TOOLS => {
+                self.toolbar.toggle_tools();
+                self.resize();
+            }
             toolbar::ZOOM_OUT | toolbar::ZOOM_RESET | toolbar::ZOOM_IN => {
                 let index = self.active.expect("active view");
                 let tab = &mut self.views[index];
@@ -2055,8 +2067,11 @@ impl Host {
                                     continue;
                                 }
                                 tab.awaiting_initial_url = false;
-                                if active && !self.toolbar.address_has_focus() {
-                                    self.toolbar.set_address(url.as_str());
+                                if active {
+                                    self.toolbar.set_origin(Some(&url));
+                                    if !self.toolbar.address_has_focus() {
+                                        self.toolbar.set_address(url.as_str());
+                                    }
                                 }
                                 self.session_dirty |= tab.url.as_ref() != Some(&url);
                                 tab.url = Some(url);
@@ -2173,6 +2188,7 @@ impl Host {
                                 self.toolbar.status("Page process failed — reload to retry");
                                 self.toolbar.set_history(false, false);
                                 self.toolbar.set_zoom(self.views[index].zoom, false);
+                                self.toolbar.set_origin(None);
                             }
                         }
                         ViewEvent::CloseRequested if active => {

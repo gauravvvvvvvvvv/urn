@@ -54,6 +54,14 @@ pub fn navigation_target(input: &str) -> Result<Url, EngineError> {
     Ok(url)
 }
 
+/// Trusted chrome shows the last committed origin independently of address edits.
+/// This is not a certificate/security-state indicator.
+pub fn committed_origin(url: Option<&Url>) -> String {
+    url.filter(|url| matches!(url.scheme(), "http" | "https"))
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_else(|| "No web origin".into())
+}
+
 const RECENT_LIMIT: usize = 32;
 
 /// In-memory, bounded undo history. No page content or form data is retained.
@@ -175,6 +183,15 @@ mod tests {
             closed.forget_latest();
         }
         assert!(closed.latest().is_none());
+    }
+
+    #[test]
+    fn origin_label_has_no_path_query_or_fragment() {
+        let url = Url::parse("https://example.com:8443/private?q=secret#fragment").unwrap();
+        assert_eq!(committed_origin(Some(&url)), "https://example.com:8443");
+        let blank = Url::parse("about:blank").unwrap();
+        assert_eq!(committed_origin(Some(&blank)), "No web origin");
+        assert_eq!(committed_origin(None), "No web origin");
     }
 
     #[test]

@@ -72,6 +72,9 @@ pub const ZOOM_OUT: u16 = 46;
 pub const ZOOM_RESET: u16 = 47;
 pub const ZOOM_IN: u16 = 48;
 pub const SEARCH_ADDRESS: u16 = 49;
+pub const REVERT_ADDRESS: u16 = 50;
+pub const TOGGLE_TOOLS: u16 = 51;
+const ORIGIN_LABEL: u16 = 52;
 #[cfg(feature = "local-debugger")]
 pub const DOCUMENT_SOURCES: u16 = 43;
 #[cfg(feature = "owned-download")]
@@ -294,7 +297,9 @@ unsafe extern "system" fn on_message(
                 }
                 return 0;
             }
-            if (address == i32::from(ADDRESS) || address == i32::from(SPLIT_ADDRESS))
+            if address == i32::from(ADDRESS) && wparam == 0x1b && !ctrl && !alt && !shift {
+                Some(REVERT_ADDRESS)
+            } else if (address == i32::from(ADDRESS) || address == i32::from(SPLIT_ADDRESS))
                 && wparam == usize::from(VK_RETURN)
                 && !ctrl
                 && !alt
@@ -343,6 +348,7 @@ unsafe extern "system" fn on_message(
                 | ZOOM_RESET
                 | ZOOM_IN
                 | SEARCH_ADDRESS
+                | TOGGLE_TOOLS
                     if notification == 0 =>
                 {
                     Some(id)
@@ -379,6 +385,9 @@ pub struct Toolbar {
     status: HWND,
     search: HWND,
     zoom: [HWND; 3],
+    origin: HWND,
+    tools: HWND,
+    tools_visible: bool,
     bookmark: HWND,
     bookmarks: HWND,
     history: HWND,
@@ -450,6 +459,11 @@ impl Toolbar {
         )?;
         let status = control(parent, STATUS, w!("STATIC"), w!("Ready"), 0, 0)?;
         let search = control(parent, SEARCH_ADDRESS, w!("BUTTON"), w!("Search..."), 0, 0)?;
+        let tools = control(parent, TOGGLE_TOOLS, w!("BUTTON"), w!("Tools"), 0, 0)?;
+        // An independent read-only native field keeps the committed origin
+        // visible even while the editable address bar contains a draft.
+        let origin = control(parent, ORIGIN_LABEL, w!("EDIT"), w!("No web origin"),
+            ES_READONLY as u32 | ES_AUTOHSCROLL as u32, WS_EX_CLIENTEDGE)?;
         let zoom = [
             control(parent, ZOOM_OUT, w!("BUTTON"), w!("-"), 0, 0)?,
             control(parent, ZOOM_RESET, w!("BUTTON"), w!("100%"), 0, 0)?,
@@ -578,6 +592,11 @@ impl Toolbar {
         unsafe {
             ShowWindow(divider, SW_HIDE);
         }
+        // Begin with a compact everyday chrome; tools remain one click away.
+        for window in [bookmark, bookmarks, history, clear_history, workspace,
+            move_workspace, pin_tab, duplicate_tab, record_history, console_button] {
+            unsafe { ShowWindow(window, SW_HIDE) };
+        }
         let parent_subclass = Subclass::install(parent, proxy.clone())?;
         let mut control_subclasses = Vec::new();
         for window in std::iter::once(address)
@@ -599,7 +618,7 @@ impl Toolbar {
                 split_go,
                 settings,
             ])
-            .chain([search])
+            .chain([search, tools, origin])
             .chain(zoom)
             .chain(settings_buttons)
             .chain(split_controls)
@@ -617,6 +636,9 @@ impl Toolbar {
             status,
             search,
             zoom,
+            origin,
+            tools,
+            tools_visible: false,
             bookmark,
             bookmarks,
             history,
@@ -663,6 +685,9 @@ impl Toolbar {
         right -= scaled(86);
         move_window(self.split_button, right, edge, scaled(86), row_height);
         right -= gap;
+        right -= scaled(78);
+        move_window(self.tools, right, edge, scaled(78), row_height);
+        right -= gap;
         move_window(self.views, edge, edge, (right - edge).max(1), scaled(220));
         let mut x = edge;
         for (button, logical_width) in &self.buttons[..5] {
@@ -679,6 +704,7 @@ impl Toolbar {
             row_height,
         );
 
+        if self.tools_visible {
         let bookmark_width = scaled(105);
         let clear_width = scaled(110);
         let available = (width - 2 * edge - bookmark_width - clear_width - 3 * gap).max(2);
@@ -713,20 +739,20 @@ impl Toolbar {
             move_window(window, x, scaled(101), scaled(logical_width), h);
             x += scaled(logical_width) + gap;
         }
+        }
+        let status_top = if self.tools_visible { 165 } else { 101 };
         let mut right = width - edge;
         for (window, logical_width) in self.zoom.iter().zip([38, 65, 38]).rev() {
             right -= scaled(logical_width);
-            move_window(*window, right, scaled(163), scaled(logical_width), scaled(24));
+            move_window(*window, right, scaled(status_top - 2), scaled(logical_width), scaled(24));
             right -= gap;
         }
-        move_window(
-            self.status,
-            edge,
-            scaled(165),
-            (right - edge).max(1),
-            scaled(19),
-        );
-        let mut top = 189;
+        let status_width = ((right - edge) / 2).max(1);
+        move_window(self.status, edge, scaled(status_top), status_width, scaled(19));
+        let origin_x = edge + status_width + gap;
+        move_window(self.origin, origin_x, scaled(status_top - 2),
+            (right - origin_x).max(1), scaled(24));
+        let mut top = status_top + 24;
         if self.settings_visible {
             let available = (width - 2 * edge - 4 * gap).max(5);
             let unit = available / 5;
@@ -774,6 +800,20 @@ impl Toolbar {
             top += 105;
         }
         scaled(top)
+    }
+
+    pub fn toggle_tools(&mut self) {
+        self.tools_visible = !self.tools_visible;
+        set_text(self.tools, if self.tools_visible { "Hide tools" } else { "Tools" });
+        for window in [self.bookmark, self.bookmarks, self.history, self.clear_history,
+            self.workspace, self.move_workspace, self.pin_tab, self.duplicate_tab,
+            self.record_history, self.console_button] {
+            unsafe { ShowWindow(window, if self.tools_visible { SW_SHOWNA } else { SW_HIDE }) };
+        }
+    }
+
+    pub fn set_origin(&self, url: Option<&urn_engine::Url>) {
+        set_text(self.origin, &crate::browser_model::committed_origin(url));
     }
 
     pub fn toggle_settings(&mut self) {
@@ -910,7 +950,7 @@ impl Toolbar {
                 move_window(
                     *window,
                     edge + index as i32 * (item_width + gap),
-                    scaled(133),
+                    scaled(if self.tools_visible { 133 } else { 69 }),
                     item_width,
                     scaled(28),
                 );
