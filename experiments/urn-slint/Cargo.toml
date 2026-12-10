@@ -9,12 +9,19 @@ publish = false
 members = ["talaria-core"]
 resolver = "3"
 
+[features]
+default = []
+owned-download = ["urn-engine/owned-download", "dep:servo_net"]
+
 [dependencies]
 slint = { version = "=1.17.1", default-features = false, features = ["backend-winit", "renderer-software", "compat-1-2", "std", "unstable-winit-030"] }
 talaria-core = { path = "talaria-core" }
 keyboard-types = "0.8.3"
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls_Dialogs"] }
+servo_net = { package = "servo-net", version = "=0.8.0", optional = true }
 urn-engine = { path = "../../../urn-engine/crates/urn-engine", features = ["servo-backend", "servo-multiprocess", "brave-content-blocking"] }
 
 [build-dependencies]
