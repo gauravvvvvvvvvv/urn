@@ -197,11 +197,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let weak = window.as_weak();
     let bookmarks = library.clone();
+    let bookmark_runtime = runtime.clone();
+    let bookmark_controller = controller.clone();
     window.on_toggle_bookmark(move || {
         if let Some(w) = weak.upgrade() {
-            if w.get_is_loading() { return; }
-            let Ok(url) = fixture_address(w.get_committed_address().as_str()) else { return; };
-            if !matches!(url.scheme(), "http" | "https") { return; }
+            let controller = bookmark_controller.borrow();
+            let tab = controller.active_tab_id();
+            if !matches!(controller.active_state().load_state(), talaria_core::LoadState::Loaded)
+                || controller.has_pending_document_change(tab) { return; }
+            let Ok(runtime) = bookmark_runtime.try_borrow() else { return; };
+            let Some(url) = runtime.confirmed_url(tab).cloned() else { return; };
+            if !matches!(url.scheme(), "http" | "https") || url.as_str() != controller.active_state().url() { return; }
             let mut library = bookmarks.borrow_mut();
             let result = library.toggle_bookmark(&url, Some(w.get_page_title().as_str()))
                 .and_then(|_| library.flush());
