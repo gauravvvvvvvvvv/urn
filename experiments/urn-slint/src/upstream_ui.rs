@@ -185,6 +185,13 @@ pub fn connect_ui_callbacks(
                     });
                 }
             }
+            for entry in window.get_recent_pages().iter() {
+                if results.len() == 6 { break; }
+                if (entry.address.to_lowercase().contains(&query) || entry.label.to_lowercase().contains(&query))
+                    && seen.insert(entry.address.to_string()) {
+                    results.push(AddressSuggestion { label: entry.label, address: entry.address, tab_index: -1 });
+                }
+            }
         }
         window.set_selected_suggestion(-1);
         window.set_suggestions(ModelRc::new(VecModel::from(results)));
