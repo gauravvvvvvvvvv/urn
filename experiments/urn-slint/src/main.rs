@@ -138,9 +138,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
         let weak = window.as_weak();
         let handle = runtime.clone();
+        let tabs = controller.clone();
         window.on_cancel_download(move || {
             if let Some(w) = weak.upgrade() {
-                if let Ok(mut runtime) = handle.try_borrow_mut() { runtime.cancel_download(&w); }
+                if let Ok(mut runtime) = handle.try_borrow_mut() { runtime.cancel_download(&w, &tabs); }
             }
         });
         let weak = window.as_weak();
