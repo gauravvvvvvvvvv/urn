@@ -1,0 +1,27 @@
+[package]
+name = "urn-slint"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[workspace]
+members = ["talaria-core"]
+resolver = "3"
+
+[dependencies]
+slint = { version = "=1.17.1", default-features = false, features = ["backend-winit", "renderer-software", "compat-1-2", "std", "unstable-winit-030"] }
+talaria-core = { path = "talaria-core" }
+keyboard-types = "0.8.3"
+
+[target.'cfg(windows)'.dependencies]
+urn-engine = { path = "../../../urn-engine/crates/urn-engine", features = ["servo-backend", "servo-multiprocess", "brave-content-blocking"] }
+
+[build-dependencies]
+slint-build = "=1.17.1"
+
+[patch.crates-io]
+servo-net = { path = "../../../urn-engine/upstream/vendor/servo-net-0.8.0" }
+servo-constellation = { path = "../../../urn-engine/upstream/vendor/servo-constellation-0.8.0" }
+servo-storage = { path = "../../../urn-engine/upstream/vendor/servo-storage-0.8.0" }
+ipc-channel = { path = "../../../urn-engine/upstream/vendor/ipc-channel-0.23.1" }

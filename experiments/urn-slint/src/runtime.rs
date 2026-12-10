@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Host-thread bridge from the imported Talaria controller to URN Engine.
+//! Software frame readback is deliberate for this first integration.
+use std::{cell::RefCell, collections::{HashMap, HashSet}};
+use slint::{Image, Rgba8Pixel, SharedPixelBuffer, ComponentHandle};
+use slint::winit_030::WinitWindowAccessor;
+use talaria_core::{BrowserCommand as Command, BrowserController, BrowserEvent, LoadState, TabId};
+use urn_engine::{EngineConfig, EngineError, Event, Input, MouseButton, NavigationState, Point,
+    RequestPolicy, Session, ViewEvent, ViewId, Viewport, start_offscreen};
+
+pub struct Runtime {
+    engine: Box<dyn Session>,
+    views: HashMap<TabId, ViewId>,
+    zoom: HashMap<TabId, f32>,
+    active: Option<TabId>,
+    viewport: Viewport,
+    waiting: Option<ViewId>,
+    awaiting_url: HashSet<ViewId>,
+    dirty: bool,
+    logical: (f32, f32),
+}
+
+impl Runtime {
+    pub fn new() -> Result<Self, EngineError> {
+        let viewport = Viewport::new(1024, 640, 1.0)?;
+        let engine = start_offscreen(EngineConfig {
+            policy: RequestPolicy::controlled_loopback(),
+            experimental_multiprocess: true,
+            ..Default::default()
+        }, viewport)?;
+        Ok(Self { engine: Box::new(engine), views: HashMap::new(), zoom: HashMap::new(),
+            active: None, viewport, waiting: None, awaiting_url: HashSet::new(), dirty: true, logical: (1024., 640.) })
+    }
+
+    fn ensure(&mut self, tab: TabId) -> Result<ViewId, EngineError> {
+        if let Some(id) = self.views.get(&tab) { return Ok(*id); }
+        let id = self.engine.create_view(self.viewport)?;
+        self.views.insert(tab, id);
+        Ok(id)
+    }
+
+    fn point(&self, x: f32, y: f32) -> Point {
+        Point { x: x * self.viewport.width() as f32 / self.logical.0,
+            y: y * self.viewport.height() as f32 / self.logical.1 }
+    }
+
+    fn execute(&mut self, tab: TabId, command: Command) -> Result<(), EngineError> {
+        // Queued input always belongs to the original tab, never the new selection.
+        if self.active != Some(tab) && !matches!(&command, Command::Navigate { .. }) { return Ok(()); }
+        let id = self.ensure(tab)?;
+        match command {
+            Command::Navigate { url } => {
+                let url = crate::fixture_address(&url).map_err(|_| EngineError::NavigationDenied)?;
+                if url.as_str() != "about:blank" { self.awaiting_url.insert(id); }
+                self.engine.navigate(id, &url)?;
+                self.dirty = true;
+                Ok(())
+            }
+            Command::GoBack => self.engine.back(id),
+            Command::GoForward => self.engine.forward(id),
+            Command::Reload => self.engine.reload(id),
+            Command::Zoom(action) => {
+                use talaria_core::ZoomAction;
+                let old = self.zoom.get(&tab).copied().unwrap_or(1.0);
+                let new = match action { ZoomAction::In => (old * 1.2).min(3.0),
+                    ZoomAction::Out => (old / 1.2).max(0.3), ZoomAction::Reset => 1.0 };
+                self.engine.set_page_zoom(id, new)?;
+                self.zoom.insert(tab, new);
+                self.dirty = true;
+                Ok(())
+            }
+            Command::PointerMoved { x, y } => self.engine.input(id, Input::PointerMoved(self.point(x,y))),
+            Command::PointerButton { action, button, x, y } => {
+                use talaria_core::{PointerButton, PointerButtonAction};
+                let button = match button { PointerButton::Left => MouseButton::Left,
+                    PointerButton::Middle => MouseButton::Middle, PointerButton::Right => MouseButton::Right,
+                    PointerButton::Other => return Ok(()) };
+                self.engine.input(id, Input::PointerButton { point: self.point(x,y), button, pressed: action == PointerButtonAction::Down })
+            }
+            Command::Scrolled { delta_x, delta_y, x, y } =>
+                self.engine.input(id, Input::Wheel { point: self.point(x,y), dx: delta_x as f64, dy: delta_y as f64, lines: false }),
+            Command::FocusChanged { focused } => self.engine.focus(id, focused),
+            Command::KeyboardInput(k) => self.engine.input(id, Input::Keyboard(keyboard(k))),
+            Command::ImeInput(event) => {
+                use talaria_core::{ImeInput, CompositionState as T};
+                use keyboard_types::{CompositionEvent, CompositionState as K};
+                let (state, data) = match event {
+                    ImeInput::Composition { state, data } => (match state { T::Start => K::Start, T::Update => K::Update, T::End => K::End }, data),
+                    ImeInput::Dismissed => (K::End, String::new()),
+                };
+                self.engine.input(id, Input::Composition(CompositionEvent { state, data }))
+            }
+            Command::ExitFullscreen => Ok(()), // host fullscreen is managed by imported chrome
+        }
+    }
+
+    pub fn tick(&mut self, w: &crate::MainWindow, controller: &RefCell<BrowserController>, focused: bool) {
+        if let Err(err) = self.step(w, controller, focused) {
+            w.set_content_message(format!("Engine bridge: {err}").into());
+        }
+    }
+
+    fn step(&mut self, w: &crate::MainWindow, c: &RefCell<BrowserController>, focused: bool) -> Result<(), EngineError> {
+        let logical = (w.get_web_view_width(), w.get_web_view_height());
+        if logical.0 < 1. || logical.1 < 1. || !logical.0.is_finite() || !logical.1.is_finite() { return Ok(()); }
+        self.logical = logical;
+        let native_scale = w.window().with_winit_window(|window| window.scale_factor() as f32).unwrap_or(1.);
+        let scale = native_scale.min(4096. / logical.0).min(4096. / logical.1).max(0.1);
+        let viewport = Viewport::new((logical.0 * scale).round().clamp(1., 4096.) as u32,
+            (logical.1 * scale).round().clamp(1., 4096.) as u32, scale)?;
+        let (active, alive) = {
+            let c = c.borrow();
+            (c.active_tab_id(), c.tabs().map(|t| t.id()).collect::<HashSet<_>>())
+        };
+        let closed: Vec<_> = self.views.iter().filter(|(t,_)| !alive.contains(t)).map(|(t,id)| (*t,*id)).collect();
+        for (tab,id) in closed {
+            if self.active == Some(tab) { self.engine.show(None)?; self.active = None; }
+            self.engine.destroy_view(id)?;
+            self.views.remove(&tab); self.zoom.remove(&tab); self.awaiting_url.remove(&id);
+            if self.waiting == Some(id) { self.waiting = None; }
+        }
+        let mut changed = false;
+        let id = self.ensure(active)?;
+        if self.active != Some(active) {
+            self.engine.show(Some(id))?;
+            self.active = Some(active);
+            self.engine.focus(id, focused)?;
+            self.engine.resize(id, viewport)?;
+            self.dirty = true;
+            changed = true;
+        } else if viewport != self.viewport {
+            self.engine.resize(id, viewport)?;
+            self.dirty = true;
+        }
+        self.viewport = viewport;
+        for _ in 0..128 {
+            let command = c.borrow_mut().next_command();
+            let Some(command) = command else { break };
+            let tab = command.tab_id();
+            if !alive.contains(&tab) { continue; }
+            let action = command.into_command();
+            let navigation = matches!(&action, Command::Navigate { .. });
+            if navigation {
+                c.borrow_mut().handle_event(tab, BrowserEvent::LoadStateChanged { state: LoadState::Loading });
+                changed = true;
+            }
+            if let Err(err) = self.execute(tab, action) {
+                if navigation {
+                    c.borrow_mut().handle_event(tab, BrowserEvent::LoadStateChanged { state: LoadState::Failed { message: err.to_string() } });
+                    changed = true;
+                }
+            }
+        }
+        let mut frame = None;
+        for event in self.engine.poll() {
+            let Event::View { id: source, event } = event else { continue };
+            let Some(tab) = self.views.iter().find_map(|(t,v)| (*v == source).then_some(*t)) else { continue };
+            let is_active = tab == active;
+            let event = match event {
+                ViewEvent::UrlChanged(url) => {
+                    if self.awaiting_url.contains(&source) && url.as_str() == "about:blank" { continue; }
+                    self.awaiting_url.remove(&source);
+                    if !RequestPolicy::controlled_loopback().allows_url(&url) { continue; }
+                    self.dirty |= is_active;
+                    BrowserEvent::AddressChanged { url: if url.as_str() == "about:blank" { String::new() } else { url.to_string() } }
+                }
+                ViewEvent::TitleChanged(title) => BrowserEvent::PageTitleChanged { title },
+                ViewEvent::HistoryChanged { back, forward } => BrowserEvent::HistoryChanged { can_go_back: back, can_go_forward: forward },
+                ViewEvent::LoadState(state) => {
+                    self.dirty |= is_active;
+                    BrowserEvent::LoadStateChanged { state: match state {
+                        NavigationState::Started | NavigationState::HeadParsed => LoadState::Loading,
+                        NavigationState::Complete | NavigationState::Stopped => LoadState::Loaded,
+                    } }
+                }
+                ViewEvent::NavigationBlocked | ViewEvent::Crashed => {
+                    self.awaiting_url.remove(&source);
+                    BrowserEvent::LoadStateChanged { state: LoadState::Failed { message: "Navigation blocked or renderer stopped".into() } }
+                }
+                ViewEvent::FrameReady => { self.dirty |= is_active; continue; }
+                ViewEvent::Screenshot(result) => {
+                    if self.waiting != Some(source) { continue; }
+                    self.waiting = None;
+                    if is_active {
+                        if let Ok(image) = result {
+                            if image.width == viewport.width() && image.height == viewport.height()
+                                && image.rgba.len() == image.width as usize * image.height as usize * 4 {
+                                frame = Some(image);
+                            } else { self.dirty = true; }
+                        }
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            c.borrow_mut().handle_event(tab, event);
+            changed = true;
+        }
+        if changed { crate::upstream_ui::sync_ui(w, &c.borrow()); }
+        let show_page = {
+            let c = c.borrow();
+            !c.active_state().url().is_empty() && !matches!(c.active_state().load_state(), LoadState::Failed { .. })
+        };
+        if show_page && !self.awaiting_url.contains(&id) {
+            if let Some(frame) = frame {
+                let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(frame.width, frame.height);
+                pixels.make_mut_bytes().copy_from_slice(&frame.rgba);
+                w.set_web_view_texture(Image::from_rgba8(pixels));
+                w.set_web_view_visible(true);
+            }
+            if self.dirty && self.waiting.is_none() {
+                self.engine.request_screenshot(id)?;
+                self.waiting = Some(id);
+                self.dirty = false;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn keyboard(k: talaria_core::KeyboardInput) -> keyboard_types::KeyboardEvent {
+    use keyboard_types::{Code, Key, KeyState, Location, Modifiers, NamedKey, KeyboardEvent};
+    use talaria_core::{KeyLocation as L, KeyState as S};
+    let key = k.key.parse::<NamedKey>().map(Key::Named).unwrap_or_else(|_| Key::Character(k.key));
+    let mut modifiers = Modifiers::empty();
+    modifiers.set(Modifiers::ALT, k.modifiers.alt);
+    modifiers.set(Modifiers::CONTROL, k.modifiers.control);
+    modifiers.set(Modifiers::META, k.modifiers.meta);
+    modifiers.set(Modifiers::SHIFT, k.modifiers.shift);
+    KeyboardEvent { key, code: k.code.parse::<Code>().unwrap_or(Code::Unidentified),
+        state: match k.state { S::Down => KeyState::Down, S::Up => KeyState::Up },
+        location: match k.location { L::Standard => Location::Standard, L::Left => Location::Left, L::Right => Location::Right, L::Numpad => Location::Numpad },
+        modifiers, repeat: k.repeat, is_composing: k.is_composing }
+}
