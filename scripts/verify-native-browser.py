@@ -365,9 +365,39 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
             time.sleep(0.5)
             with counter_lock:
                 require(counts["/a"] == before_a, "Inactive restored URL was requested before selection")
-            select(1)
-            page("A")
-            wait_for("lazy restored request", lambda: counts["/a"] > before_a)
+            if stable_tabs:
+                primary = wait_for("restored primary HWND", primary_window)
+                with counter_lock:
+                    b_before_split = counts["/b"]
+                command(29)
+                pair = wait_for("anonymous pane before lazy restore", split_windows)
+                require(pair[0] == primary, "Opening split changed primary painter")
+                wait_for("anonymous pane requested its own B", lambda: counts["/b"] > b_before_split)
+                with counter_lock:
+                    require(counts["/a"] == before_a, "Unvisited tab loaded before drop")
+                drag_tab_to_pane(1001, pair[1])
+                borrowed = wait_for("lazy tab borrowed into split",
+                    lambda: (p[1] if (p := split_windows()) and p[0] == primary and p[1] != pair[1] else None))
+                wait_for("lazy tab script completed", lambda: combo_label(1) == "URN Native A")
+                wait_for("lazy tab requested A", lambda: counts["/a"] > before_a)
+                require(text_of(control(31)) == base+"/a", "Initial blank replaced restored address")
+                require(send(control(8), CB_GETCOUNT) == 2, "Lazy assignment changed tab membership")
+                require(send(control(8), CB_GETCURSEL) == 0, "Lazy assignment selected tab as primary")
+                wait_for("anonymous pane released", lambda: not user.IsWindow(pair[1]))
+                command(29)
+                wait_for("lazy split closed", lambda: not user.IsWindowVisible(control(31)))
+                require(user.IsWindow(borrowed), "Closing split destroyed restored tab")
+                select(1)
+                page("A")
+                wait_for("restored painter selected", lambda: primary_window() == borrowed)
+                time.sleep(.5)
+                with counter_lock:
+                    require(counts["/a"] == before_a + 1, "Lazy split restoration refetched A")
+                passed("stable_normal_host_lazy_split_restoration_once")
+            else:
+                select(1)
+                page("A")
+                wait_for("lazy restored request", lambda: counts["/a"] > before_a)
             passed("native_session_restore_and_deferred_navigation")
             wait_for("restored bookmark", lambda: send(control(16), CB_GETCOUNT) == 2)
             wait_for("restored history", lambda: send(control(17), CB_GETCOUNT) == 3)
