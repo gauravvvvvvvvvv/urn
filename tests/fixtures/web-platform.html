@@ -1,0 +1,230 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>URN controlled web-platform checks</title>
+<style>
+  body { font: 16px system-ui; }
+  #grid { display: grid; grid-template-columns: 63px 97px; }
+  #flex { display: flex; }
+  #flex > * { flex: 0 0 44px; }
+  #transition { width: 24px; transition: width 120ms linear; }
+  @keyframes move { from { margin-left: 0; } to { margin-left: 10px; } }
+  .animate { animation: move 100ms linear; }
+</style>
+<h1>URN local web-platform verification</h1>
+<div id="grid"><span>A</span><span>B</span></div>
+<div id="flex"><span>C</span><span>D</span></div>
+<div id="transition"></div>
+<div id="animation"></div>
+<svg xmlns="http://www.w3.org/2000/svg" width="29" height="19">
+  <rect id="shape" width="29" height="19" fill="#2468ac"/>
+</svg>
+<form id="form"><input name="synthetic" value="fixture" required></form>
+<pre id="report">Running</pre>
+<script>
+const results = {};
+const element = id => document.getElementById(id);
+const audio = document.createElement("audio");
+function requireTrue(condition, message) {
+  if (!condition) throw Error(message);
+}
+
+async function check(name, operation, supported = true) {
+  if (!supported) {
+    results[name] = { status: "unsupported" };
+    return;
+  }
+  let timeout;
+  try {
+    await Promise.race([
+      Promise.resolve().then(operation),
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(Error("Timed out")), 6500);
+      }),
+    ]);
+    results[name] = { status: "verified working" };
+  } catch (error) {
+    results[name] = { status: "failed", detail: String(error) };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function image(source = "/shape.svg") {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(Error("SVG image load failed"));
+    image.src = source;
+  });
+}
+
+function indexedDBRoundTrip() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open("urn-controlled-test", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("fixture");
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const write = db.transaction("fixture", "readwrite");
+      write.onabort = () => reject(write.error);
+      write.objectStore("fixture").put("saved", "key");
+      write.oncomplete = () => {
+        const read = db.transaction("fixture").objectStore("fixture").get("key");
+        read.onerror = () => reject(read.error);
+        read.onsuccess = () => {
+          db.close();
+          if (read.result === "saved") resolve();
+          else reject(Error("IndexedDB value mismatch"));
+        };
+      };
+    };
+  });
+}
+
+Promise.all([
+  check("HTML and JavaScript", () => {
+    requireTrue(element("grid").children[1].textContent === "B", "DOM value mismatch");
+    requireTrue([1, 2, 3].reduce((a, b) => a + b, 0) === 6, "JS result mismatch");
+  }),
+  check("CSS Grid", () => {
+    const [first, second] = element("grid").children;
+    requireTrue(second.offsetLeft - first.offsetLeft === 63 && second.offsetWidth === 97,
+                "Grid tracks did not match fixture");
+  }),
+  check("Flexbox", () => {
+    const [first, second] = element("flex").children;
+    requireTrue(second.offsetLeft - first.offsetLeft === 44, "Flex basis mismatch");
+  }),
+  check("CSS transitions", () => new Promise((resolve, reject) => {
+    const target = element("transition");
+    if (target.offsetWidth !== 24) { reject(Error("Initial width mismatch")); return; }
+    target.addEventListener("transitionend", () => {
+      if (target.offsetWidth === 52) resolve();
+      else reject(Error("Final transition width mismatch"));
+    }, { once: true });
+    requestAnimationFrame(() => { target.style.width = "52px"; });
+  })),
+  check("CSS animations", () => new Promise(resolve => {
+    const target = element("animation");
+    target.addEventListener("animationend", resolve, { once: true });
+    target.classList.add("animate");
+  })),
+  check("SVG image drawn to Canvas", async () => {
+    const markup = element("shape").parentElement.outerHTML;
+    const svg = await image("data:image/svg+xml," + encodeURIComponent(markup));
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(svg, 0, 0);
+    const observed = [...ctx.getImageData(15, 10, 1, 1).data].join(",");
+    requireTrue(observed === "36,104,172,255", "SVG Canvas pixel was " + observed);
+  }),
+  check("SVG getBBox", () => requireTrue(element("shape").getBBox().width === 29, "SVG geometry mismatch"),
+        typeof element("shape").getBBox === "function"),
+  check("External SVG and image decoding", async () => {
+    const svg = await image();
+    requireTrue(svg.naturalWidth === 14 && svg.naturalHeight === 10, "SVG image dimensions mismatch");
+  }),
+  check("Canvas 2D", () => {
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#2468ac";
+    ctx.fillRect(0, 0, 4, 4);
+    requireTrue([...ctx.getImageData(2, 2, 1, 1).data].join(",") === "36,104,172,255",
+                "Canvas pixel mismatch");
+  }),
+  check("Fetch", async () => {
+    const response = await fetch("/value");
+    requireTrue(response.ok && await response.text() === "urn-fixture", "Fetch payload mismatch");
+  }),
+  check("HTTP redirect", async () => {
+    const response = await fetch("/redirect");
+    requireTrue(response.ok && response.redirected && new URL(response.url).pathname === "/value" &&
+                await response.text() === "urn-fixture", "Redirect target mismatch");
+  }),
+  check("Untrusted TLS certificate", async () => {
+    const target = new URLSearchParams(location.search).get("tls");
+    if (!target) return;
+    try {
+      await fetch(target);
+    } catch (error) {
+      if (error instanceof TypeError) return;
+      throw error;
+    }
+    throw Error("The untrusted HTTPS response was accepted");
+  }),
+  check("WebSocket receive", () => new Promise((resolve, reject) => {
+    const socket = new WebSocket("ws://" + location.host + "/socket");
+    socket.onerror = () => reject(Error("Socket error"));
+    socket.onmessage = event => {
+      if (event.data === "urn-fixture") resolve();
+      else reject(Error("Socket message mismatch"));
+      socket.close();
+    };
+  }), typeof WebSocket === "function"),
+  check("Cookie", () => {
+    document.cookie = "urn-check=synthetic; Path=/; SameSite=Lax";
+    requireTrue(document.cookie.split(/; */).includes("urn-check=synthetic"), "Cookie round trip failed");
+  }),
+  check("LocalStorage", () => {
+    localStorage.setItem("urn-check", "synthetic");
+    requireTrue(localStorage.getItem("urn-check") === "synthetic", "LocalStorage round trip failed");
+  }),
+  check("SessionStorage", () => {
+    sessionStorage.setItem("urn-check", "synthetic");
+    requireTrue(sessionStorage.getItem("urn-check") === "synthetic", "SessionStorage round trip failed");
+  }),
+  check("IndexedDB", indexedDBRoundTrip, typeof indexedDB !== "undefined"),
+  check("Forms", () => {
+    const form = element("form");
+    requireTrue(form.checkValidity() && new FormData(form).get("synthetic") === "fixture",
+                "Form data or validity mismatch");
+  }),
+  check("WAV media playback", () => new Promise((resolve, reject) => {
+    audio.addEventListener("ended", () => {
+      if (audio.currentTime >= 0.24) resolve();
+      else reject(Error("Media stopped before the end of the fixture"));
+    }, { once: true });
+    audio.addEventListener("error", () => reject(Error("WAV playback failed")), { once: true });
+    audio.muted = true;
+    audio.src = "/silence.wav";
+    audio.play().catch(reject);
+  }), Boolean(audio.canPlayType("audio/wav"))),
+  check("Notification permission denial", async () => {
+    const status = await Notification.requestPermission();
+    requireTrue(status === "denied", "Notification permission resolved as " + status);
+  }, typeof Notification === "function" && typeof Notification.requestPermission === "function"),
+  check("System font metrics", () => {
+    const ctx = document.createElement("canvas").getContext("2d");
+    ctx.font = "16px sans-serif";
+    requireTrue(ctx.measureText("URN").width > 0, "No text advance");
+  }),
+  check("Same-origin DOM restriction", () => new Promise((resolve, reject) => {
+    const frame = document.createElement("iframe");
+    frame.src = new URLSearchParams(location.search).get("cross");
+    frame.onload = () => {
+      try {
+        void frame.contentWindow.document;
+        reject(Error("Cross-origin document was readable"));
+      } catch (error) {
+        if (error.name === "SecurityError") resolve();
+        else reject(error);
+      }
+    };
+    document.body.appendChild(frame);
+  })),
+]).then(async () => {
+  if (!new URLSearchParams(location.search).has("tls")) {
+    results["Untrusted TLS certificate"] = { status: "implemented but unverified" };
+  }
+  for (const [name, available] of [
+    ["WebGL context", Boolean(document.createElement("canvas").getContext("webgl"))],
+    ["WebRTC API", typeof RTCPeerConnection === "function"],
+    ["CSS mask syntax", CSS.supports("mask-image", "linear-gradient(black,transparent)")],
+  ]) {
+    results[name] = { status: available ? "implemented but unverified" : "unsupported" };
+  }
+  element("report").textContent = JSON.stringify(results, null, 2);
+  await fetch("/report", { method: "POST", body: JSON.stringify(results), cache: "no-store" });
+  document.title += " reported";
+});
+</script>

@@ -35,6 +35,8 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
     user.EnumChildWindows.restype = wintypes.BOOL
     user.GetParent.argtypes = [wintypes.HWND]
     user.GetParent.restype = wintypes.HWND
+    user.SetProcessDpiAwarenessContext.argtypes = [wintypes.HANDLE]
+    require(user.SetProcessDpiAwarenessContext(-4), "Cannot measure native bounds in physical pixels")
     user.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     user.GetWindowRect.restype = wintypes.BOOL
     user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -51,6 +53,15 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
     user.SetCursorPos.restype = wintypes.BOOL
     user.IsWindowEnabled.argtypes = [wintypes.HWND]
     user.IsWindowEnabled.restype = wintypes.BOOL
+    user.IsIconic.argtypes = [wintypes.HWND]
+    user.IsIconic.restype = wintypes.BOOL
+    user.IsZoomed.argtypes = [wintypes.HWND]
+    user.IsZoomed.restype = wintypes.BOOL
+    user.ShowWindowAsync.argtypes = [wintypes.HWND, ctypes.c_int]
+    user.ShowWindowAsync.restype = wintypes.BOOL
+    user.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    user.SetWindowPos.restype = wintypes.BOOL
     user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user.GetWindowTextW.restype = ctypes.c_int
     user.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT,
@@ -90,6 +101,7 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
     if stable_tabs:
         env["URN_STABLE_TAB_HOST"]="1"
     env.pop("URN_ADBLOCK_FILTERS",None)
+    env.pop("URN_DOCUMENT_INSPECTOR", None)
     session_file = evidence/"session.txt"
     env["URN_SESSION_FILE"] = str(session_file)
     env.pop("URN_SITE_PROFILE_DIR", None)
@@ -98,6 +110,10 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
     proc = None
     parent = None
     results = []
+    timings = {}
+    split_geometry = {}
+    def measure(name, started):
+        timings[name] = round((time.perf_counter() - started) * 1000, 2)
     def passed(name):
         results.append(name)
         print(name + ": passed",flush=True)
@@ -109,7 +125,8 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
             if value:
                 return value
             time.sleep(.05)
-        raise RuntimeError("Timed out: "+name)
+        detail = f"; native split bounds={split_geometry}" if split_geometry else ""
+        raise RuntimeError("Timed out: " + name + detail)
     def send(hwnd,msg,wparam=0,lparam=0):
         result = ctypes.c_size_t()
         # SMTO_ABORTIFHUNG | SMTO_BLOCK; avoid unbounded cross-process waits.
@@ -153,14 +170,41 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
             return True
         user.EnumChildWindows(parent,visit,0)
         return found[0] if len(found)==1 else None
+    def verify_window_lifecycle():
+        painter = wait_for("initial native painter", primary_window)
+        def size(hwnd):
+            x, y, right, bottom = rect(hwnd)
+            return right-x, bottom-y
+        initial = size(painter)
+        width, height = size(parent)
+        require(user.SetWindowPos(parent, None, 0, 0, width-144, height-96, 0x16),
+                "Could not resize browser window")
+        wait_for("painter follows native resize", lambda: size(painter) != initial)
+        require(primary_window() == painter, "Resize replaced active painter")
+        require(user.ShowWindowAsync(parent, 3), "Could not request maximize")
+        wait_for("maximized window", lambda: user.IsZoomed(parent))
+        require(user.ShowWindowAsync(parent, 6), "Could not request minimize")
+        wait_for("minimized window", lambda: user.IsIconic(parent))
+        require(user.ShowWindowAsync(parent, 9), "Could not restore window")
+        wait_for("visible original painter after restore",
+                 lambda: not user.IsIconic(parent) and primary_window() == painter)
+        require(user.ShowWindowAsync(parent, 1), "Could not restore normal window size")
+        wait_for("normal window bounds", lambda: not user.IsZoomed(parent))
+        require(user.SetWindowPos(parent, None, 0, 0, width, height, 0x16),
+                "Could not restore browser size")
+        wait_for("original painter size restored", lambda: size(painter) == initial)
+        page("A")
     def split_windows():
         gutter = rect(control(41))
+        visible = []
         left, right = [], []
         @callback_type
         def visit(hwnd, _):
             if user.GetParent(hwnd) != parent or not user.IsWindowVisible(hwnd):
                 return True
             a,b,c,d = rect(hwnd)
+            if d-b > 100:
+                visible.append((a,b,c,d))
             if (b,d) != (gutter[1],gutter[3]) or c-a < 100:
                 return True
             if c == gutter[0]:
@@ -169,6 +213,7 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
                 right.append(hwnd)
             return True
         user.EnumChildWindows(parent,visit,0)
+        split_geometry.update(gutter=gutter, visible=visible, status=text_of(control(10)))
         return (left[0],right[0]) if len(left)==len(right)==1 else None
     def drag_tab_to_pane(command_id, target):
         # Requires an unlocked interactive desktop. Restore the physical
@@ -179,11 +224,28 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
         x,y,x2,y2 = rect(button)
         a,b,c,d = rect(target)
         require(user.IsWindowVisible(button), "Tab is not visible")
+        class GuiThreadInfo(ctypes.Structure):
+            _fields_ = [
+                ("size", wintypes.DWORD), ("flags", wintypes.DWORD),
+                ("active", wintypes.HWND), ("focus", wintypes.HWND),
+                ("capture", wintypes.HWND), ("menu_owner", wintypes.HWND),
+                ("move_size", wintypes.HWND), ("caret", wintypes.HWND),
+                ("caret_rect", wintypes.RECT),
+            ]
+        user.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GuiThreadInfo)]
+        user.SetForegroundWindow.argtypes = [wintypes.HWND]
+        user.GetForegroundWindow.restype = wintypes.HWND
+        user.SetForegroundWindow(parent)
+        require(user.GetForegroundWindow() == parent, "Native drag requires the browser foreground window")
         down = False
         try:
             require(user.SetCursorPos((x+x2)//2,(y+y2)//2), "Cannot place cursor on tab")
             send(button, 0x0201, 1, ((y2-y)//2 << 16) | ((x2-x)//2))
             down = True
+            info = GuiThreadInfo(size=ctypes.sizeof(GuiThreadInfo))
+            require(user.GetGUIThreadInfo(user.GetWindowThreadProcessId(button, None), ctypes.byref(info)),
+                    "Cannot inspect the tab's native input queue")
+            require(info.capture == button, "The tab button did not capture the mouse")
             require(user.SetCursorPos((a+c)//2,(b+d)//2), "Cannot place cursor on pane")
             send(button, 0x0202, 0, 0xffffffff)
             down = False
@@ -216,15 +278,23 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
         command(8,1)
     try:
         with (evidence/"native-host.log").open("w",encoding="utf-8") as log:
+            started = time.perf_counter()
             proc=subprocess.Popen([str(exe),base+"/a"],cwd=exe.parent,env=env,
                 stdout=log,stderr=subprocess.STDOUT)
             parent=wait_for("native parent window",own_window)
+            measure("startup_window_ms", started)
             page("A")
             wait_for("first tab label",lambda: combo_label(0)=="URN Native A")
+            measure("startup_script_title_ms", started)
             passed("staged_native_startup_javascript_title")
+            if not stable_tabs:
+                verify_window_lifecycle()
+                passed("native_resize_minimize_maximize_and_restore")
             first_hwnd = wait_for("first stable child", primary_window) if stable_tabs else None
+            started = time.perf_counter()
             address(base+"/b")
             page("B")
+            measure("loopback_navigation_title_ms", started)
             wait_for("back button enabled",lambda:user.IsWindowEnabled(control(1)))
             command(1)
             page("A")
@@ -247,9 +317,11 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
             command(15)
             wait_for("bookmark re-added", lambda: send(control(16), CB_GETCOUNT) == 2)
             passed("native_bookmark_toggle")
+            started = time.perf_counter()
             command(6)
             wait_for("second tab",lambda:send(control(8),CB_GETCOUNT)==2
                 and send(control(8),CB_GETCURSEL)==1)
+            measure("new_tab_control_ms", started)
             address(base+"/a")
             page("A")
             wait_for("second label",lambda:combo_label(1)=="URN Native A")
@@ -259,9 +331,11 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
                 require(user.IsWindow(first_hwnd) and not user.IsWindowVisible(first_hwnd), "First tab child was destroyed or left visible")
             with counter_lock:
                 switch_counts = dict(counts)
+            started = time.perf_counter()
             select(0)
             page("B")
             wait_for("first tab URL",lambda:text_of(control(9))==base+"/b")
+            measure("switch_first_url_and_title_ms", started)
             if stable_tabs:
                 wait_for("first original HWND", lambda: primary_window()==first_hwnd)
                 require(user.IsWindow(second_hwnd) and not user.IsWindowVisible(second_hwnd), "Second child lost while inactive")
@@ -401,6 +475,7 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
             passed("native_session_restore_and_deferred_navigation")
             wait_for("restored bookmark", lambda: send(control(16), CB_GETCOUNT) == 2)
             wait_for("restored history", lambda: send(control(17), CB_GETCOUNT) == 3)
+            wait_for("restored page load completed", lambda: text_of(control(10)) == "Loaded")
             command(18)
             wait_for("cleared history", lambda: send(control(17), CB_GETCOUNT) == 1)
             require(send(control(16), CB_GETCOUNT) == 2, "Clear history affected bookmarks")
@@ -416,6 +491,7 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
             require(not user.IsWindowVisible(control(1000)), "Other workspace tab visible in strip")
             command(26)
             wait_for("history paused", lambda: text_of(control(26)) == "History: off")
+            require(send(control(17), CB_GETCOUNT) == 1, "History changed before the paused navigation")
             command(25)
             wait_for("duplicated tab", lambda: send(control(8), CB_GETCOUNT) == 3)
             page("A")
@@ -529,6 +605,7 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
             proc = subprocess.Popen([str(exe), "--temporary-window"], cwd=exe.parent, env=temporary_env, stdout=log, stderr=subprocess.STDOUT)
             parent=wait_for("temporary host window", own_window)
             wait_for("temporary title", lambda: "URN Temporary Preview" in title(parent))
+            wait_for("temporary tab initialized", lambda: send(control(8), CB_GETCOUNT) > 0)
             require(send(control(8), CB_GETCOUNT)==1, "Temporary host restored normal tabs")
             wait_for("history disabled", lambda: text_of(control(26))=="History: off")
             address(base+"/a")
@@ -551,7 +628,7 @@ def native_smoke(exe, evidence, response_metadata=False, stable_tabs=False):
         server.server_close()
         thread.join(timeout=5)
         (evidence/"native-results.json").write_text(json.dumps({
-            "passed":results,"request_counts":counts,
+            "passed":results,"request_counts":counts, "observed_timings":timings,
             "manual_gates":["physical input","clipboard","IME","cross-monitor DPI","real-site compatibility"],
             "scope":"native control message routing and loopback navigation only"
         },indent=2),encoding="utf-8")
