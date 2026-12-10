@@ -124,6 +124,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut engine_runtime = runtime::Runtime::new()?;
     if let Some(snapshot) = &snapshot { engine_runtime.restore(&controller.borrow(), snapshot); }
     let runtime = Rc::new(RefCell::new(engine_runtime));
+    window.set_downloads_available(cfg!(feature = "owned-download"));
+    #[cfg(feature = "owned-download")]
+    {
+        let weak = window.as_weak();
+        let handle = runtime.clone();
+        window.on_start_download(move |address| {
+            if let Some(w) = weak.upgrade() {
+                if let Ok(mut runtime) = handle.try_borrow_mut() { runtime.start_download(&w, address.as_str()); }
+            }
+        });
+        let weak = window.as_weak();
+        let handle = runtime.clone();
+        window.on_cancel_download(move || {
+            if let Some(w) = weak.upgrade() {
+                if let Ok(mut runtime) = handle.try_borrow_mut() { runtime.cancel_download(&w); }
+            }
+        });
+        let weak = window.as_weak();
+        let handle = runtime.clone();
+        window.on_clear_download_log(move || {
+            if let Some(w) = weak.upgrade() {
+                if let Ok(mut runtime) = handle.try_borrow_mut() { runtime.clear_download_log(&w); }
+            }
+        });
+    }
     upstream_ui::connect_ui_callbacks(&window, controller.clone(), focused.clone());
     upstream_ui::connect_native_keyboard_input(&window, controller.clone(), focused.clone());
 
@@ -234,6 +259,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     window.run()?;
+    timer.stop();
+    #[cfg(feature = "owned-download")]
+    runtime.borrow_mut().shutdown_download();
     if let Some(store) = store.borrow_mut().as_mut() {
         store.save(&runtime.borrow().snapshot(&controller.borrow(), record_history.get()))?;
     }
