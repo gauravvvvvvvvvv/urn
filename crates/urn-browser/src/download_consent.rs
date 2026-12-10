@@ -209,8 +209,24 @@ pub(crate) enum DownloadOutcome {
 }
 
 #[cfg(feature = "owned-download")]
+enum JobCancellation {
+    Network(servo_net::urn_original_stream::DownloadCancellation),
+    Buffered(std::sync::Arc<std::sync::atomic::AtomicU8>),
+}
+#[cfg(feature = "owned-download")]
+impl JobCancellation {
+    fn cancel(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        match self {
+            Self::Network(cancel) => cancel.cancel(),
+            Self::Buffered(state) => state.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok(),
+        }
+    }
+}
+
+#[cfg(feature = "owned-download")]
 pub(crate) struct DownloadJob {
-    cancel: servo_net::urn_original_stream::DownloadCancellation,
+    cancel: JobCancellation,
     worker: Option<std::thread::JoinHandle<()>>,
     requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
@@ -297,10 +313,51 @@ pub(crate) fn start_direct_job_reporting(
             done(outcome);
         })?;
     Ok(Some(DownloadJob {
-        cancel,
+        cancel: JobCancellation::Network(cancel),
         worker: Some(worker),
         requested,
     }))
+}
+
+/// Save a completed, bounded original navigation response. No new fetch is
+/// issued. The native destination is selected before the first disk write.
+#[cfg(feature = "owned-download")]
+pub(crate) fn start_buffered_job_reporting(
+    owner: HWND,
+    source: &Url,
+    bytes: Vec<u8>,
+    mut progress: impl FnMut(u64) + Send + 'static,
+    done: impl FnOnce(DownloadReport) + Send + 'static,
+) -> io::Result<Option<DownloadJob>> {
+    use std::sync::{Arc, atomic::{AtomicBool, AtomicU8, Ordering}};
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    if bytes.len() as u64 > LIMIT { return Err(invalid("Attachment exceeds preview limit")); }
+    let Some(selected) = choose(owner, source)? else { return Ok(None); };
+    let (directory, name) = selected.into_parts();
+    let state = Arc::new(AtomicU8::new(0)); // live, cancelled, publishing
+    let worker_state = state.clone();
+    let requested = Arc::new(AtomicBool::new(false));
+    let worker = std::thread::Builder::new().name("URNBufferedDownload".into()).spawn(move || {
+        let result = (|| -> io::Result<PathBuf> {
+            if worker_state.load(Ordering::Acquire) != 0 { return Err(invalid("Attachment cancelled")); }
+            let mut sink = crate::download_sink::DownloadSink::new(&directory, &name, LIMIT, Some(bytes.len() as u64))?;
+            for chunk in bytes.chunks(64 * 1024) {
+                if worker_state.load(Ordering::Acquire) != 0 { return Err(invalid("Attachment cancelled")); }
+                sink.append(chunk)?;
+                progress(sink.received());
+            }
+            if worker_state.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire).is_err() {
+                return Err(invalid("Attachment cancelled before publication"));
+            }
+            sink.finish_quarantined()
+        })();
+        done(match result {
+            Ok(path) => DownloadReport::Saved(path),
+            Err(_) if worker_state.load(Ordering::Acquire) == 1 => DownloadReport::Cancelled,
+            Err(_) => DownloadReport::Failed,
+        });
+    })?;
+    Ok(Some(DownloadJob { cancel: JobCancellation::Buffered(state), worker: Some(worker), requested }))
 }
 
 #[cfg(test)]
