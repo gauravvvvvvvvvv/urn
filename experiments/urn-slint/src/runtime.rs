@@ -25,6 +25,9 @@ pub struct Runtime {
     frames: FrameRequests<ViewId>,
     awaiting_url: HashSet<ViewId>,
     committed: HashMap<TabId, urn_engine::Url>,
+    pending_history: HashMap<TabId, urn_engine::UrlHistory>,
+    #[cfg(feature = "url-session-restore")]
+    history_restore_started: HashMap<TabId, std::time::Instant>,
     completed: Vec<(urn_engine::Url, String)>,
     dirty: bool,
     logical: (f32, f32),
@@ -49,25 +52,35 @@ impl Runtime {
             #[cfg(feature = "owned-download")]
             automatic_pending: None,
             engine: Box::new(engine), views: HashMap::new(), zoom: HashMap::new(),
-            active: None, viewport, frames: FrameRequests::default(), awaiting_url: HashSet::new(), committed: HashMap::new(), completed: Vec::new(), dirty: true, logical: (1024., 640.) })
+            active: None, viewport, frames: FrameRequests::default(), awaiting_url: HashSet::new(), committed: HashMap::new(), pending_history: HashMap::new(),
+            #[cfg(feature = "url-session-restore")]
+            history_restore_started: HashMap::new(),
+            completed: Vec::new(), dirty: true, logical: (1024., 640.) })
     }
 
     /// Seed only validated, previously saved addresses. No network until selection.
-    pub fn restore(&mut self, controller: &BrowserController, snapshot: &crate::session_store::Snapshot) {
-        for (tab, url) in controller.tabs().zip(&snapshot.tabs) {
+    pub fn restore(&mut self, controller: &BrowserController, snapshot: &crate::preview_session::PreviewSnapshot) {
+        for ((tab, url), history) in controller.tabs().zip(&snapshot.base.tabs).zip(&snapshot.histories) {
             self.committed.insert(tab.id(), url.clone());
+            if let Some(history) = history { self.pending_history.insert(tab.id(), history.clone()); }
         }
     }
 
-    pub fn snapshot(&self, controller: &BrowserController, record_history: bool) -> crate::session_store::Snapshot {
+    pub fn snapshot(&self, controller: &BrowserController, record_history: bool) -> crate::preview_session::PreviewSnapshot {
         let blank = urn_engine::Url::parse("about:blank").expect("static URL");
         let active = controller.tabs().position(|tab| tab.id() == controller.active_tab_id()).unwrap_or(0);
-        crate::session_store::Snapshot {
+        let base = crate::session_store::Snapshot {
             active,
             tabs: controller.tabs().map(|tab| self.committed.get(&tab.id()).cloned().unwrap_or_else(|| blank.clone())).collect(),
             tab_metadata: controller.tabs().map(|tab| (0, tab.pinned())).collect(),
             record_history,
-        }
+        };
+        let histories = controller.tabs().zip(&base.tabs).map(|(tab, url)| {
+            let history = self.pending_history.get(&tab.id()).cloned().or_else(||
+                self.views.get(&tab.id()).and_then(|id| self.engine.history_snapshot(*id)));
+            history.filter(|history| history.entries.get(history.current) == Some(url))
+        }).collect();
+        crate::preview_session::PreviewSnapshot { base, histories }
     }
 
     pub fn confirmed_url(&self, tab: TabId) -> Option<&urn_engine::Url> {
@@ -175,6 +188,9 @@ impl Runtime {
             (c.active_tab_id(), c.tabs().map(|t| t.id()).collect::<HashSet<_>>())
         };
         self.committed.retain(|tab, _| alive.contains(tab));
+        self.pending_history.retain(|tab, _| alive.contains(tab));
+        #[cfg(feature = "url-session-restore")]
+        self.history_restore_started.retain(|tab, _| alive.contains(tab));
         let closed: Vec<_> = self.views.iter().filter(|(t,_)| !alive.contains(t)).map(|(t,id)| (*t,*id)).collect();
         for (tab,id) in closed {
             if self.active == Some(tab) { self.engine.show(None)?; self.active = None; }
@@ -185,14 +201,22 @@ impl Runtime {
         }
         let mut changed = false;
         let new_view = !self.views.contains_key(&active);
-        let id = self.ensure(active)?;
-        if new_view {
-            let restored = self.committed.get(&active).filter(|url| url.as_str() != "about:blank").cloned();
-            let queued = c.borrow().pending_navigations().any(|tab| tab == active);
-            if let Some(url) = restored.filter(|_| !queued) {
-                c.borrow_mut().queue_command_for(active, Command::Navigate { url: url.to_string() });
+        let restored = if new_view && !c.borrow().pending_navigations().any(|tab| tab == active) {
+            self.committed.get(&active).cloned()
+                .filter(|url| url.as_str() != "about:blank" || self.pending_history.contains_key(&active))
+        } else { None };
+        // Create the restored current document directly, without inserting
+        // a synthetic initial blank history entry or replaying earlier URLs.
+        let id = if let Some(url) = restored {
+            let id = self.engine.create_view_at(viewport, &url)?;
+            self.views.insert(active, id);
+            if url.as_str() != "about:blank" {
+                self.awaiting_url.insert(id);
+                c.borrow_mut().handle_event(active, BrowserEvent::LoadStateChanged { state: LoadState::Loading });
             }
-        }
+            changed = true;
+            id
+        } else { self.ensure(active)? };
         if self.active != Some(active) {
             self.frames.invalidate();
             if let Some(old) = self.active.and_then(|tab| self.views.get(&tab).copied()) {
@@ -221,6 +245,13 @@ impl Runtime {
             let tab = command.tab_id();
             if !alive.contains(&tab) { continue; }
             let action = command.into_command();
+            let changes_document = matches!(&action, Command::Navigate { .. } | Command::GoBack | Command::GoForward | Command::Reload);
+            #[cfg(feature = "url-session-restore")]
+            if changes_document && self.history_restore_started.contains_key(&tab) {
+                c.borrow_mut().queue_command_for(tab, action);
+                break;
+            }
+            if changes_document { self.pending_history.remove(&tab); }
             let navigation = matches!(&action, Command::Navigate { .. });
             if navigation {
                 c.borrow_mut().handle_event(tab, BrowserEvent::LoadStateChanged { state: LoadState::Loading });
@@ -245,6 +276,9 @@ impl Runtime {
                     self.awaiting_url.remove(&source);
                     if is_active { self.frames.invalidate(); frame = None; }
                     if !RequestPolicy::controlled_loopback().allows_url(&url) { continue; }
+                    if self.pending_history.get(&tab).is_some_and(|history| history.entries.get(history.current) != Some(&url)) {
+                        self.pending_history.remove(&tab);
+                    }
                     self.committed.insert(tab, url.clone());
                     self.dirty |= is_active;
                     BrowserEvent::AddressChanged { url: if url.as_str() == "about:blank" { String::new() } else { url.to_string() } }
@@ -300,6 +334,15 @@ impl Runtime {
                     }
                 }
             }
+        }
+        #[cfg(feature = "url-session-restore")]
+        self.advance_history_restores(w, c);
+        #[cfg(not(feature = "url-session-restore"))]
+        {
+            // The ordinary preview can save real history but cannot install
+            // a saved stack until built with the patched constellation API.
+            self.pending_history.retain(|tab, _| self.views.get(tab)
+                .and_then(|id| self.engine.history_snapshot(*id)).is_none());
         }
         if changed { crate::upstream_ui::sync_ui(w, &c.borrow()); }
         // Servo retains the action objects; chrome only presents bounded labels
@@ -648,5 +691,53 @@ impl Runtime {
         self.automatic_pending = None;
         self.automatic_receiving = false;
         self.download.take();
+    }
+}
+
+
+#[cfg(feature = "url-session-restore")]
+impl Runtime {
+    fn advance_history_restores(&mut self, w: &crate::MainWindow, c: &RefCell<BrowserController>) {
+        let started: Vec<_> = self.history_restore_started.iter().map(|(tab, start)| (*tab, *start)).collect();
+        for (tab, start) in started {
+            let Some(id) = self.views.get(&tab).copied() else { continue; };
+            match self.engine.history_restore_result(id) {
+                Ok(None) if start.elapsed() < std::time::Duration::from_secs(10) => continue,
+                Ok(Some(true)) => {
+                    self.pending_history.remove(&tab);
+                }
+                _ => {
+                    self.pending_history.remove(&tab);
+                    w.set_content_message("Saved back/forward history could not be restored; current page retained.".into());
+                }
+            }
+            self.history_restore_started.remove(&tab);
+        }
+        let eligible: Vec<_> = {
+            let controller = c.borrow();
+            controller.tabs().filter_map(|tab| {
+                let history = self.pending_history.get(&tab.id())?;
+                if self.history_restore_started.contains_key(&tab.id()) { return None; }
+                let id = *self.views.get(&tab.id())?;
+                let current = history.entries.get(history.current)?;
+                if self.awaiting_url.contains(&id) || controller.has_pending_document_change(tab.id()) { return None; }
+                if !matches!(tab.state().load_state(), LoadState::Loaded) && current.as_str() != "about:blank" { return None; }
+                let actual = self.engine.history_snapshot(id)?;
+                if actual.entries.get(actual.current) != Some(current) { return None; }
+                Some((tab.id(), id, history.clone(), actual))
+            }).collect()
+        };
+        for (tab, id, history, actual) in eligible {
+            if history == actual {
+                self.pending_history.remove(&tab);
+                continue;
+            }
+            if actual.entries.len() != 1 || self.engine.restore_url_history(id, &history).is_err() {
+                self.pending_history.remove(&tab);
+                w.set_content_message("Saved history did not match a fresh current document.".into());
+                continue;
+            }
+            self.history_restore_started.insert(tab, std::time::Instant::now());
+        }
     }
 }
