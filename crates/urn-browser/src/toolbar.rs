@@ -68,6 +68,10 @@ pub const SPLIT_WIDER: u16 = 39;
 pub const SPLIT_COPY_TAB: u16 = 40;
 const DIVIDER: u16 = 41;
 pub const SPLIT_SWAP: u16 = 42;
+pub const ZOOM_OUT: u16 = 46;
+pub const ZOOM_RESET: u16 = 47;
+pub const ZOOM_IN: u16 = 48;
+pub const SEARCH_ADDRESS: u16 = 49;
 #[cfg(feature = "local-debugger")]
 pub const DOCUMENT_SOURCES: u16 = 43;
 #[cfg(feature = "owned-download")]
@@ -246,6 +250,10 @@ unsafe extern "system" fn on_message(
                 0x54 => "T",
                 0x57 => "W",
                 0x52 => "R",
+                0x4b => "K",
+                0xbb | 0x6b => "+", // VK_OEM_PLUS / VK_ADD
+                0xbd | 0x6d => "-", // VK_OEM_MINUS / VK_SUBTRACT
+                0x30 | 0x60 => "0", // top-row and numpad zero
                 VK_TAB => "Tab",
                 VK_F5 => "F5",
                 VK_LEFT => "Left",
@@ -331,6 +339,10 @@ unsafe extern "system" fn on_message(
                 | SPLIT_WIDER
                 | SPLIT_COPY_TAB
                 | SPLIT_SWAP
+                | ZOOM_OUT
+                | ZOOM_RESET
+                | ZOOM_IN
+                | SEARCH_ADDRESS
                     if notification == 0 =>
                 {
                     Some(id)
@@ -365,6 +377,8 @@ pub struct Toolbar {
     address: HWND,
     views: HWND,
     status: HWND,
+    search: HWND,
+    zoom: [HWND; 3],
     bookmark: HWND,
     bookmarks: HWND,
     history: HWND,
@@ -435,6 +449,12 @@ impl Toolbar {
             0,
         )?;
         let status = control(parent, STATUS, w!("STATIC"), w!("Ready"), 0, 0)?;
+        let search = control(parent, SEARCH_ADDRESS, w!("BUTTON"), w!("Search..."), 0, 0)?;
+        let zoom = [
+            control(parent, ZOOM_OUT, w!("BUTTON"), w!("-"), 0, 0)?,
+            control(parent, ZOOM_RESET, w!("BUTTON"), w!("100%"), 0, 0)?,
+            control(parent, ZOOM_IN, w!("BUTTON"), w!("+"), 0, 0)?,
+        ];
         let bookmark = control(parent, TOGGLE_BOOKMARK, w!("BUTTON"), w!("Bookmark"), 0, 0)?;
         let bookmarks = control(
             parent,
@@ -579,6 +599,8 @@ impl Toolbar {
                 split_go,
                 settings,
             ])
+            .chain([search])
+            .chain(zoom)
             .chain(settings_buttons)
             .chain(split_controls)
             .chain([divider])
@@ -593,6 +615,8 @@ impl Toolbar {
             address,
             views,
             status,
+            search,
+            zoom,
             bookmark,
             bookmarks,
             history,
@@ -645,6 +669,8 @@ impl Toolbar {
             move_window(*button, x, scaled(37), scaled(*logical_width), row_height);
             x += scaled(*logical_width) + gap;
         }
+        move_window(self.search, x, scaled(37), scaled(78), row_height);
+        x += scaled(78) + gap;
         move_window(
             self.address,
             x,
@@ -687,11 +713,17 @@ impl Toolbar {
             move_window(window, x, scaled(101), scaled(logical_width), h);
             x += scaled(logical_width) + gap;
         }
+        let mut right = width - edge;
+        for (window, logical_width) in self.zoom.iter().zip([38, 65, 38]).rev() {
+            right -= scaled(logical_width);
+            move_window(*window, right, scaled(163), scaled(logical_width), scaled(24));
+            right -= gap;
+        }
         move_window(
             self.status,
             edge,
             scaled(165),
-            (width - 2 * edge).max(1),
+            (right - edge).max(1),
             scaled(19),
         );
         let mut top = 189;
@@ -959,6 +991,25 @@ impl Toolbar {
         unsafe {
             EnableWindow(self.buttons[0].0, i32::from(back));
             EnableWindow(self.buttons[1].0, i32::from(forward));
+        }
+    }
+
+    pub fn focus_search(&self) {
+        self.set_address("? ");
+        // Keep the explicit search prefix and place the caret after it.
+        unsafe {
+            SetFocus(self.address);
+            SendMessageW(self.address, EM_SETSEL, 2, 2);
+        }
+    }
+
+    pub fn set_zoom(&self, zoom: crate::zoom::Zoom, available: bool) {
+        set_text(self.zoom[1], &format!("{}%", zoom.percent()));
+        // SAFETY: all controls belong to the live toolbar.
+        unsafe {
+            EnableWindow(self.zoom[0], i32::from(available && zoom.can_decrease()));
+            EnableWindow(self.zoom[1], i32::from(available));
+            EnableWindow(self.zoom[2], i32::from(available && zoom.can_increase()));
         }
     }
 

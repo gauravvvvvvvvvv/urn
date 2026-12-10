@@ -102,6 +102,10 @@ pub fn shortcut(key: &str, ctrl: bool, shift: bool, alt: bool) -> Option<u16> {
     match (key, ctrl, shift, alt) {
         ("L", true, false, false) | ("D", false, false, true) => Some(FOCUS_ADDRESS),
         ("D", true, false, false) => Some(TOGGLE_BOOKMARK),
+        ("K", true, false, false) => Some(SEARCH_ADDRESS),
+        ("+", true, _, false) => Some(ZOOM_IN),
+        ("-", true, false, false) => Some(ZOOM_OUT),
+        ("0", true, false, false) => Some(ZOOM_RESET),
         ("T", true, false, false) => Some(NEW_VIEW),
         ("T", true, true, false) => Some(REOPEN_VIEW),
         ("W", true, false, false) => Some(CLOSE_VIEW),
@@ -190,5 +194,11 @@ mod tests {
         assert_eq!(shortcut("T", true, true, false), Some(REOPEN_VIEW));
         assert_eq!(shortcut("W", false, false, false), None);
         assert_eq!(shortcut("L", true, true, false), None);
+        assert_eq!(shortcut("K", true, false, false), Some(SEARCH_ADDRESS));
+        assert_eq!(shortcut("+", true, true, false), Some(ZOOM_IN));
+        assert_eq!(shortcut("-", true, false, false), Some(ZOOM_OUT));
+        assert_eq!(shortcut("0", true, false, false), Some(ZOOM_RESET));
+        assert_eq!(shortcut("+", false, false, false), None);
+        assert_eq!(shortcut("0", true, false, true), None);
     }
 }

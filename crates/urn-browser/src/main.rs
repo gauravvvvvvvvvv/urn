@@ -31,6 +31,8 @@ mod toolbar;
 mod windows;
 #[cfg(any(windows, test))]
 mod workspace;
+#[cfg(any(windows, test))]
+mod zoom;
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {

@@ -228,6 +228,7 @@ struct Tab {
     url: Option<Url>,
     title: Option<String>,
     cursor: Cursor,
+    zoom: crate::zoom::Zoom,
     back: bool,
     forward: bool,
     status: &'static str,
@@ -1089,6 +1090,7 @@ impl Host {
             title: None,
             url: target,
             cursor: Cursor::default(),
+            zoom: crate::zoom::Zoom::default(),
             back: false,
             forward: false,
             status: if restore_pending {
@@ -1363,7 +1365,14 @@ impl Host {
         };
         let old = self.views[index].id;
         let chrome = self.views[index].chrome;
+        let zoom = self.views[index].zoom;
         let (fresh, native_window) = self.allocate_tab_surface(event_loop)?;
+        if zoom != crate::zoom::Zoom::default() {
+            if let Err(error) = self.engine.set_page_zoom(fresh, zoom.factor()) {
+                let _ = self.engine.destroy_view(fresh);
+                return Err(error);
+            }
+        }
         if let Err(error) = self.engine.navigate(fresh, target) {
             let _ = self.engine.destroy_view(fresh);
             return Err(error);
@@ -1398,6 +1407,7 @@ impl Host {
             url: Some(target.clone()),
             title: None,
             cursor: Cursor::default(),
+            zoom,
             back: false,
             forward: false,
             status: "Recovering page",
@@ -1456,6 +1466,7 @@ impl Host {
         self.toolbar
             .set_address(tab.url.as_ref().map_or("about:blank", Url::as_str));
         self.toolbar.status(tab.status);
+        self.toolbar.set_zoom(tab.zoom, !tab.crashed);
         self.toolbar
             .set_history(tab.back && !tab.crashed, tab.forward && !tab.crashed);
         self.session_dirty |= self.active != Some(index);
@@ -1620,6 +1631,25 @@ impl Host {
                 self.toolbar.status("Inspecting committed document sources");
             }
             toolbar::FOCUS_ADDRESS => self.toolbar.focus_address(),
+            toolbar::SEARCH_ADDRESS => self.toolbar.focus_search(),
+            toolbar::ZOOM_OUT | toolbar::ZOOM_RESET | toolbar::ZOOM_IN => {
+                let index = self.active.expect("active view");
+                let tab = &mut self.views[index];
+                if tab.crashed {
+                    return Ok(());
+                }
+                let zoom = match action {
+                    toolbar::ZOOM_OUT => tab.zoom.decrease(),
+                    toolbar::ZOOM_IN => tab.zoom.increase(),
+                    _ => crate::zoom::Zoom::default(),
+                };
+                if zoom != tab.zoom {
+                    self.engine.set_page_zoom(id, zoom.factor())?;
+                    tab.zoom = zoom;
+                }
+                self.toolbar.set_zoom(tab.zoom, true);
+                self.toolbar.status(&format!("Page zoom: {}%", tab.zoom.percent()));
+            }
             toolbar::NEXT_VIEW | toolbar::PREVIOUS_VIEW => {
                 if let Some(index) = self.active {
                     let meta: Vec<_> = self.views.iter().map(|t| t.chrome).collect();
@@ -2142,6 +2172,7 @@ impl Host {
                             if active {
                                 self.toolbar.status("Page process failed — reload to retry");
                                 self.toolbar.set_history(false, false);
+                                self.toolbar.set_zoom(self.views[index].zoom, false);
                             }
                         }
                         ViewEvent::CloseRequested if active => {
@@ -2320,6 +2351,10 @@ impl Host {
                     PhysicalKey::Code(KeyCode::KeyT) => "T",
                     PhysicalKey::Code(KeyCode::KeyW) => "W",
                     PhysicalKey::Code(KeyCode::KeyR) => "R",
+                    PhysicalKey::Code(KeyCode::KeyK) => "K",
+                    PhysicalKey::Code(KeyCode::Equal | KeyCode::NumpadAdd) => "+",
+                    PhysicalKey::Code(KeyCode::Minus | KeyCode::NumpadSubtract) => "-",
+                    PhysicalKey::Code(KeyCode::Digit0 | KeyCode::Numpad0) => "0",
                     PhysicalKey::Code(KeyCode::F5) => "F5",
                     PhysicalKey::Code(KeyCode::Tab) => "Tab",
                     PhysicalKey::Code(KeyCode::ArrowLeft) => "Left",
