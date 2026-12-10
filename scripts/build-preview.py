@@ -243,11 +243,15 @@ def main():
     parser.add_argument("--servo-config", type=Path, help="Cargo override file generated for --servo-source.")
     parser.add_argument("--webgl", action="store_true", help="Enable Servo's upstream WebGL backend.")
     parser.add_argument("--webgpu", action="store_true", help="Enable Servo's upstream WebGPU backend.")
+    parser.add_argument("--experimental-webrtc", action="store_true", help="Opt in to WebRTC; also builds and stages GStreamer.")
+    parser.add_argument("--experimental-service-workers", action="store_true", help="Opt in to partial upstream service-worker support.")
     parser.add_argument("--media-gstreamer", action="store_true", help="Enable upstream GStreamer media backend and stage its pinned runtime.")
     parser.add_argument("--gst-root", type=Path, help="Trusted local x64 MSVC GStreamer 1.22.8 SDK/runtime.")
     parser.add_argument("--gst-servo-checkout", type=Path, help="Checkout containing the pinned upstream packaging inventory.")
     parser.add_argument("--test", action="store_true", help="Run locked browser unit tests using the built ANGLE runtime.")
     args = parser.parse_args()
+    if args.experimental_webrtc:
+        args.media_gstreamer = True
     require(sys.platform == "win32" and sys.maxsize > 2**32, "Use x64 Python on Windows in the existing compiler shell.")
     servo_source = args.servo_source.resolve(strict=True) if args.servo_source else None
     config = args.servo_config.resolve(strict=True) if args.servo_config else None
@@ -255,7 +259,8 @@ def main():
     require(not (args.local_debugger or args.owned_download) or servo_source,
             "Local debugger and owned downloads require the reviewed combined Servo source.")
     features = [name for name in ("persistent-profile", "response-metadata", "local-debugger", "owned-download",
-                                   "webgl", "webgpu", "media-gstreamer")
+                                   "webgl", "webgpu", "media-gstreamer",
+                                   "experimental-webrtc", "experimental-service-workers")
                 if getattr(args, name.replace("-", "_"))]
     revision = check_engine(features, servo_source)
     media_files = media_runtime(args, servo_source)
