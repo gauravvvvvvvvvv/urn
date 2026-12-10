@@ -53,7 +53,7 @@ impl Snapshot {
         Ok(())
     }
 
-    fn encode(&self) -> io::Result<String> {
+    pub(crate) fn encode(&self) -> io::Result<String> {
         self.validate()?;
         let mut text = format!(
             "{VERSION}\n{}\n{}\n",
@@ -66,7 +66,7 @@ impl Snapshot {
         Ok(text)
     }
 
-    fn decode(text: &str) -> io::Result<Self> {
+    pub(crate) fn decode(text: &str) -> io::Result<Self> {
         if text.len() > MAX_BYTES || !text.ends_with('\n') {
             return Err(invalid("invalid session file size or termination"));
         }
