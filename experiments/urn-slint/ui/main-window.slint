@@ -708,7 +708,7 @@ export component MainWindow inherits Window {
                             overflow: elide;
                         }
                         Text {
-                            text: root.site-host == "" ? "Internal page" : root.site-https ? "HTTPS URL (not a security attestation)" : "HTTP fixture URL";
+                            text: root.site-host == "" ? "No fixture address" : root.site-https ? "Requested HTTPS URL (unverified)" : "Requested HTTP fixture URL";
                             color: (ChromeTheme.light ? #40536a : #a9b8cb);
                         }
                         Text {
@@ -875,7 +875,7 @@ export component MainWindow inherits Window {
                             }
 
                             Text {
-                                text: "Fast, lightweight and private by default";
+                                text: "Controlled local rendering preview";
                                 color: ChromeTheme.light ? #4b6179 : #8c99a9;
                                 font-size: 14px;
                                 horizontal-alignment: center;
@@ -892,7 +892,7 @@ export component MainWindow inherits Window {
                                     x: 18px;
                                     width: parent.width - 82px;
                                     height: parent.height;
-                                    text: "Search with DuckDuckGo or enter an address";
+                                    text: "Enter a loopback HTTP address";
                                     color: (ChromeTheme.light ? #4b6179 : #a9b8cb);
                                     font-size: 14px;
                                     vertical-alignment: center;
@@ -940,7 +940,7 @@ export component MainWindow inherits Window {
                             }
 
                             Text {
-                                text: "Search privately with DuckDuckGo.";
+                                text: "External browsing and search are disabled in this preview.";
                                 color: ChromeTheme.light ? #4b6179 : #8492a4;
                                 font-size: 12px;
                                 horizontal-alignment: center;
