@@ -30,6 +30,8 @@ mod native_menu;
 #[path = "../../../crates/urn-browser/src/download_consent.rs"]
 mod download_consent;
 #[cfg(all(windows, feature = "owned-download"))]
+mod download_log;
+#[cfg(all(windows, feature = "owned-download"))]
 #[path = "../../../crates/urn-browser/src/download_receiver.rs"]
 mod download_receiver;
 #[cfg(all(windows, feature = "owned-download"))]
@@ -106,6 +108,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(snapshot) = &snapshot { validate_preview_session(&snapshot.base)?; }
     let record_history = Rc::new(Cell::new(snapshot.as_ref().map_or(true, |s| s.base.record_history)));
     let store = Rc::new(RefCell::new(store));
+    #[cfg(feature = "owned-download")]
+    let download_log = download_log::DownloadLog::open(bookmark_path.as_ref().map(|path| path.with_file_name("downloads.txt")))?;
     let library = library::Library::open(bookmark_path)?;
     if library.bookmarks().iter().chain(library.history()).any(|entry| fixture_address(entry.url.as_str()).is_err()) {
         return Err("Preview profile contains non-fixture data".into());
@@ -127,6 +131,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(snapshot) = &snapshot { engine_runtime.restore(&controller.borrow(), snapshot); }
     let runtime = Rc::new(RefCell::new(engine_runtime));
     window.set_downloads_available(cfg!(feature = "owned-download"));
+    #[cfg(feature = "owned-download")]
+    runtime.borrow_mut().attach_download_log(&window, download_log);
     #[cfg(feature = "owned-download")]
     {
         let weak = window.as_weak();
@@ -197,6 +203,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             library.clear_history();
             if let Err(error) = library.flush() { eprintln!("URN preview history storage: {error}"); }
             refresh_history(&w, &library);
+            // A previously rendered omnibox model must not retain cleared visits.
+            w.invoke_address_edited("".into());
         }
     });
     let weak = window.as_weak();
@@ -277,7 +285,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.run()?;
     timer.stop();
     #[cfg(feature = "owned-download")]
-    runtime.borrow_mut().shutdown_download();
+    { let mut runtime = runtime.borrow_mut(); runtime.shutdown_download(); runtime.flush_download_log()?; }
     if let Some(store) = store.borrow_mut().as_mut() {
         store.save(&runtime.borrow().snapshot(&controller.borrow(), record_history.get()))?;
     }
