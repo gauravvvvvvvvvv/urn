@@ -19,6 +19,8 @@ mod library;
 #[path = "../../../crates/urn-browser/src/session_store.rs"]
 mod session_store;
 #[cfg(windows)]
+mod preview_session;
+#[cfg(windows)]
 #[path = "../../../crates/urn-browser/src/workspace.rs"]
 mod workspace;
 #[cfg(windows)]
@@ -99,10 +101,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(file) => file.read(128)?.map(|text| Appearance::decode(&text)).transpose()?.unwrap_or_default(),
         None => Appearance::default(),
     };
-    let store = bookmark_path.as_ref().map(|path| session_store::SessionStore::open(path.with_file_name("session.txt"))).transpose()?;
+    let store = bookmark_path.as_ref().map(|path| preview_session::PreviewSessionStore::open(path.with_file_name("session.txt"))).transpose()?;
     let snapshot = store.as_ref().and_then(|store| store.initial()).cloned();
-    if let Some(snapshot) = &snapshot { validate_preview_session(snapshot)?; }
-    let record_history = Rc::new(Cell::new(snapshot.as_ref().map_or(true, |s| s.record_history)));
+    if let Some(snapshot) = &snapshot { validate_preview_session(&snapshot.base)?; }
+    let record_history = Rc::new(Cell::new(snapshot.as_ref().map_or(true, |s| s.base.record_history)));
     let store = Rc::new(RefCell::new(store));
     let library = library::Library::open(bookmark_path)?;
     if library.bookmarks().iter().chain(library.history()).any(|entry| fixture_address(entry.url.as_str()).is_err()) {
@@ -113,9 +115,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let window = MainWindow::new()?;
     let mut restored = BrowserController::default();
     if let Some(snapshot) = &snapshot {
-        let addresses = snapshot.tabs.iter().map(ToString::to_string).collect::<Vec<_>>();
-        restored = BrowserController::from_session(&addresses, snapshot.active);
-        for (index, (_, pinned)) in snapshot.tab_metadata.iter().enumerate() {
+        let addresses = snapshot.base.tabs.iter().map(ToString::to_string).collect::<Vec<_>>();
+        restored = BrowserController::from_session(&addresses, snapshot.base.active);
+        for (index, (_, pinned)) in snapshot.base.tab_metadata.iter().enumerate() {
             if *pinned { restored.toggle_tab_pin(index); }
         }
     }
