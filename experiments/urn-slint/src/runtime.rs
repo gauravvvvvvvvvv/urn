@@ -14,7 +14,7 @@ pub struct Runtime {
     zoom: HashMap<TabId, f32>,
     active: Option<TabId>,
     viewport: Viewport,
-    waiting: Option<ViewId>,
+    frames: FrameRequests<ViewId>,
     awaiting_url: HashSet<ViewId>,
     dirty: bool,
     logical: (f32, f32),
@@ -29,7 +29,7 @@ impl Runtime {
             ..Default::default()
         }, viewport)?;
         Ok(Self { engine: Box::new(engine), views: HashMap::new(), zoom: HashMap::new(),
-            active: None, viewport, waiting: None, awaiting_url: HashSet::new(), dirty: true, logical: (1024., 640.) })
+            active: None, viewport, frames: FrameRequests::default(), awaiting_url: HashSet::new(), dirty: true, logical: (1024., 640.) })
     }
 
     fn ensure(&mut self, tab: TabId) -> Result<ViewId, EngineError> {
@@ -51,14 +51,25 @@ impl Runtime {
         match command {
             Command::Navigate { url } => {
                 let url = crate::fixture_address(&url).map_err(|_| EngineError::NavigationDenied)?;
+                self.frames.invalidate();
+                if let Err(error) = self.engine.navigate(id, &url) {
+                    self.awaiting_url.remove(&id);
+                    return Err(error);
+                }
                 if url.as_str() != "about:blank" { self.awaiting_url.insert(id); }
-                self.engine.navigate(id, &url)?;
+                else { self.awaiting_url.remove(&id); }
                 self.dirty = true;
                 Ok(())
             }
-            Command::GoBack => self.engine.back(id),
-            Command::GoForward => self.engine.forward(id),
-            Command::Reload => self.engine.reload(id),
+            Command::GoBack | Command::GoForward | Command::Reload => {
+                self.frames.invalidate();
+                self.dirty = true;
+                match command {
+                    Command::GoBack => self.engine.back(id),
+                    Command::GoForward => self.engine.forward(id),
+                    _ => self.engine.reload(id),
+                }
+            }
             Command::Zoom(action) => {
                 use talaria_core::ZoomAction;
                 let old = self.zoom.get(&tab).copied().unwrap_or(1.0);
@@ -66,6 +77,7 @@ impl Runtime {
                     ZoomAction::Out => (old / 1.2).max(0.3), ZoomAction::Reset => 1.0 };
                 self.engine.set_page_zoom(id, new)?;
                 self.zoom.insert(tab, new);
+                self.frames.invalidate();
                 self.dirty = true;
                 Ok(())
             }
@@ -117,11 +129,15 @@ impl Runtime {
             if self.active == Some(tab) { self.engine.show(None)?; self.active = None; }
             self.engine.destroy_view(id)?;
             self.views.remove(&tab); self.zoom.remove(&tab); self.awaiting_url.remove(&id);
-            if self.waiting == Some(id) { self.waiting = None; }
+            self.frames.forget(id);
         }
         let mut changed = false;
         let id = self.ensure(active)?;
         if self.active != Some(active) {
+            self.frames.invalidate();
+            if let Some(old) = self.active.and_then(|tab| self.views.get(&tab).copied()) {
+                self.engine.focus(old, false)?;
+            }
             self.engine.show(Some(id))?;
             self.active = Some(active);
             self.engine.focus(id, focused)?;
@@ -129,6 +145,7 @@ impl Runtime {
             self.dirty = true;
             changed = true;
         } else if viewport != self.viewport {
+            self.frames.invalidate();
             self.engine.resize(id, viewport)?;
             self.dirty = true;
         }
@@ -160,6 +177,7 @@ impl Runtime {
                 ViewEvent::UrlChanged(url) => {
                     if self.awaiting_url.contains(&source) && url.as_str() == "about:blank" { continue; }
                     self.awaiting_url.remove(&source);
+                    if is_active { self.frames.invalidate(); frame = None; }
                     if !RequestPolicy::controlled_loopback().allows_url(&url) { continue; }
                     self.dirty |= is_active;
                     BrowserEvent::AddressChanged { url: if url.as_str() == "about:blank" { String::new() } else { url.to_string() } }
@@ -167,6 +185,9 @@ impl Runtime {
                 ViewEvent::TitleChanged(title) => BrowserEvent::PageTitleChanged { title },
                 ViewEvent::HistoryChanged { back, forward } => BrowserEvent::HistoryChanged { can_go_back: back, can_go_forward: forward },
                 ViewEvent::LoadState(state) => {
+                    if is_active && matches!(state, NavigationState::Started) {
+                        self.frames.invalidate(); frame = None;
+                    }
                     self.dirty |= is_active;
                     BrowserEvent::LoadStateChanged { state: match state {
                         NavigationState::Started | NavigationState::HeadParsed => LoadState::Loading,
@@ -175,19 +196,20 @@ impl Runtime {
                 }
                 ViewEvent::NavigationBlocked | ViewEvent::Crashed => {
                     self.awaiting_url.remove(&source);
+                    if is_active { self.frames.invalidate(); frame = None; }
                     BrowserEvent::LoadStateChanged { state: LoadState::Failed { message: "Navigation blocked or renderer stopped".into() } }
                 }
                 ViewEvent::FrameReady => { self.dirty |= is_active; continue; }
                 ViewEvent::Screenshot(result) => {
-                    if self.waiting != Some(source) { continue; }
-                    self.waiting = None;
-                    if is_active {
+                    let current = self.frames.complete(source);
+                    if is_active && !current { self.dirty = true; }
+                    if is_active && current {
                         if let Ok(image) = result {
                             if image.width == viewport.width() && image.height == viewport.height()
                                 && image.rgba.len() == image.width as usize * image.height as usize * 4 {
                                 frame = Some(image);
                             } else { self.dirty = true; }
-                        }
+                        } else { self.dirty = true; }
                     }
                     continue;
                 }
@@ -208,9 +230,9 @@ impl Runtime {
                 w.set_web_view_texture(Image::from_rgba8(pixels));
                 w.set_web_view_visible(true);
             }
-            if self.dirty && self.waiting.is_none() {
+            if self.dirty && !self.frames.pending(id) {
                 self.engine.request_screenshot(id)?;
-                self.waiting = Some(id);
+                self.frames.begin(id);
                 self.dirty = false;
             }
         }
@@ -231,4 +253,68 @@ fn keyboard(k: talaria_core::KeyboardInput) -> keyboard_types::KeyboardEvent {
         state: match k.state { S::Down => KeyState::Down, S::Up => KeyState::Up },
         location: match k.location { L::Standard => Location::Standard, L::Left => Location::Left, L::Right => Location::Right, L::Numpad => Location::Numpad },
         modifiers, repeat: k.repeat, is_composing: k.is_composing }
+}
+
+
+// Screenshot events carry a view ID but no request serial. Keep at most one
+// outstanding request per view and never replace it before its reply arrives.
+// A selection/navigation/resize change invalidates outstanding frame epochs.
+struct FrameRequests<V> {
+    epoch: u64,
+    pending: HashMap<V, u64>,
+}
+
+impl<V: Eq + std::hash::Hash + Copy> Default for FrameRequests<V> {
+    fn default() -> Self { Self { epoch: 0, pending: HashMap::new() } }
+}
+
+impl<V: Eq + std::hash::Hash + Copy> FrameRequests<V> {
+    fn invalidate(&mut self) { self.epoch = self.epoch.wrapping_add(1); }
+    fn pending(&self, view: V) -> bool { self.pending.contains_key(&view) }
+    fn begin(&mut self, view: V) {
+        debug_assert!(!self.pending(view));
+        self.pending.insert(view, self.epoch);
+    }
+    fn complete(&mut self, view: V) -> bool {
+        self.pending.remove(&view) == Some(self.epoch)
+    }
+    fn forget(&mut self, view: V) { self.pending.remove(&view); }
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::FrameRequests;
+
+    #[test]
+    fn another_tab_can_request_while_old_tab_is_pending() {
+        let mut frames = FrameRequests::<u64>::default();
+        frames.begin(1);
+        frames.invalidate();
+        assert!(frames.pending(1));
+        assert!(!frames.pending(2));
+        frames.begin(2);
+        assert!(!frames.complete(1));
+        assert!(frames.complete(2));
+    }
+
+    #[test]
+    fn switching_back_or_resizing_rejects_old_frame() {
+        let mut frames = FrameRequests::<u64>::default();
+        frames.begin(1);
+        frames.invalidate();
+        frames.invalidate();
+        assert!(!frames.complete(1));
+        frames.begin(1);
+        assert!(frames.complete(1));
+        assert!(!frames.complete(1));
+    }
+
+    #[test]
+    fn destroying_view_drops_pending_frame() {
+        let mut frames = FrameRequests::<u64>::default();
+        frames.begin(1);
+        frames.forget(1);
+        assert!(!frames.pending(1));
+        assert!(!frames.complete(1));
+    }
 }
