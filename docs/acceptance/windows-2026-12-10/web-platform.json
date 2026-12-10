@@ -1,0 +1,82 @@
+{
+  "fixture_sha256": "90364a53e4b1f86ec19f9c8d76978f41ba504ad7868606a0f613c94705b30e7f",
+  "executable_sha256": "035a703ea0720aabc7576e643a32d04f3caa33370014e5a65637a3095a79724e",
+  "results": {
+    "SVG getBBox": {
+      "status": "unsupported"
+    },
+    "IndexedDB": {
+      "status": "unsupported"
+    },
+    "WAV media playback": {
+      "status": "unsupported"
+    },
+    "Notification permission denial": {
+      "status": "unsupported"
+    },
+    "HTML and JavaScript": {
+      "status": "verified working"
+    },
+    "CSS Grid": {
+      "status": "verified working"
+    },
+    "Flexbox": {
+      "status": "verified working"
+    },
+    "Canvas 2D": {
+      "status": "verified working"
+    },
+    "Cookie": {
+      "status": "verified working"
+    },
+    "LocalStorage": {
+      "status": "verified working"
+    },
+    "SessionStorage": {
+      "status": "verified working"
+    },
+    "Forms": {
+      "status": "verified working"
+    },
+    "System font metrics": {
+      "status": "verified working"
+    },
+    "Fetch": {
+      "status": "verified working"
+    },
+    "Untrusted TLS certificate": {
+      "status": "verified working"
+    },
+    "WebSocket receive": {
+      "status": "verified working"
+    },
+    "CSS animations": {
+      "status": "verified working"
+    },
+    "HTTP redirect": {
+      "status": "verified working"
+    },
+    "SVG image drawn to Canvas": {
+      "status": "failed",
+      "detail": "Error: SVG Canvas pixel was 0,0,0,0"
+    },
+    "External SVG and image decoding": {
+      "status": "verified working"
+    },
+    "Same-origin DOM restriction": {
+      "status": "verified working"
+    },
+    "CSS transitions": {
+      "status": "verified working"
+    },
+    "WebGL context": {
+      "status": "unsupported"
+    },
+    "WebRTC API": {
+      "status": "unsupported"
+    },
+    "CSS mask syntax": {
+      "status": "unsupported"
+    }
+  }
+}

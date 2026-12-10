@@ -1,0 +1,45 @@
+{
+  "passed": [
+    "staged_native_startup_javascript_title",
+    "native_address_back_forward",
+    "native_bookmark_add_and_navigation",
+    "native_bookmark_toggle",
+    "native_tab_identity_switching_and_titles",
+    "native_close_tab_restores_previous",
+    "native_reopen_closed_tab",
+    "native_privileged_address_rejected",
+    "native_reload_request",
+    "native_graceful_shutdown",
+    "native_session_snapshot",
+    "native_library_snapshot",
+    "native_session_restore_and_deferred_navigation",
+    "native_library_restore_and_clear",
+    "native_workspace_strip_pin_duplicate_and_history_setting",
+    "native_console_capture_isolation_and_clear",
+    "native_live_pane_swap_without_refetch",
+    "native_split_independent_navigation_and_close",
+    "native_settings_request_diagnostics",
+    "native_restored_shutdown",
+    "native_workspace_session_snapshot",
+    "native_temporary_host_does_not_restore_or_write_normal_browser_state"
+  ],
+  "request_counts": {
+    "/a": 8,
+    "/b": 6
+  },
+  "observed_timings": {
+    "startup_window_ms": 58.07,
+    "startup_script_title_ms": 310.95,
+    "loopback_navigation_title_ms": 456.59,
+    "new_tab_control_ms": 13.97,
+    "switch_first_url_and_title_ms": 51.0
+  },
+  "manual_gates": [
+    "physical input",
+    "clipboard",
+    "IME",
+    "cross-monitor DPI",
+    "real-site compatibility"
+  ],
+  "scope": "native control message routing and loopback navigation only"
+}

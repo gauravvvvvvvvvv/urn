@@ -1,0 +1,23 @@
+{
+  "passed": [
+    "staged_native_startup_javascript_title",
+    "native_resize_minimize_maximize_and_restore",
+    "native_graceful_shutdown"
+  ],
+  "request_counts": {
+    "/a": 1,
+    "/b": 0
+  },
+  "observed_timings": {
+    "startup_window_ms": 111.58,
+    "startup_script_title_ms": 567.58
+  },
+  "manual_gates": [
+    "physical input",
+    "clipboard",
+    "IME",
+    "cross-monitor DPI",
+    "real-site compatibility"
+  ],
+  "scope": "native control message routing and loopback navigation only"
+}

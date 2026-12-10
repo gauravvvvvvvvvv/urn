@@ -1,0 +1,1164 @@
+{
+  "scope": "foreground synthetic workload; RSS sum is not unique memory",
+  "samples": [
+    {
+      "elapsed_seconds": 0.09399999998277053,
+      "heartbeat": 1,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 248397824,
+      "private_bytes": 112328704,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 98320384,
+          "private": 79773696,
+          "cpu_seconds": 0.484375
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60579840,
+          "private": 13660160,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 74440704,
+          "private": 16224256,
+          "cpu_seconds": 0.203125
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 5.10899999999674,
+      "heartbeat": 9,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 257945600,
+      "private_bytes": 120307712,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 101138432,
+          "private": 83324928,
+          "cpu_seconds": 1.078125
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60579840,
+          "private": 13660160,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 81170432,
+          "private": 20652032,
+          "cpu_seconds": 0.828125
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 10.10899999999674,
+      "heartbeat": 18,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 261767168,
+      "private_bytes": 123133952,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 102453248,
+          "private": 83992576,
+          "cpu_seconds": 1.53125
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60579840,
+          "private": 13660160,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 83677184,
+          "private": 22810624,
+          "cpu_seconds": 1.453125
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 15.125,
+      "heartbeat": 27,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 265256960,
+      "private_bytes": 126271488,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 103534592,
+          "private": 85004288,
+          "cpu_seconds": 2.125
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60579840,
+          "private": 13660160,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 86085632,
+          "private": 24936448,
+          "cpu_seconds": 2.03125
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 20.125,
+      "heartbeat": 36,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 267948032,
+      "private_bytes": 128491520,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 103772160,
+          "private": 84017152,
+          "cpu_seconds": 2.734375
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60579840,
+          "private": 13660160,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 88539136,
+          "private": 28143616,
+          "cpu_seconds": 2.671875
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 25.14100000000326,
+      "heartbeat": 45,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 271515648,
+      "private_bytes": 132960256,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 105201664,
+          "private": 86638592,
+          "cpu_seconds": 3.265625
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60579840,
+          "private": 13660160,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 90677248,
+          "private": 29990912,
+          "cpu_seconds": 3.5
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 30.14100000000326,
+      "heartbeat": 54,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 273956864,
+      "private_bytes": 132472832,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 105361408,
+          "private": 84357120,
+          "cpu_seconds": 3.796875
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60518400,
+          "private": 13557760,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 93020160,
+          "private": 31887360,
+          "cpu_seconds": 4.140625
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 35.15600000001723,
+      "heartbeat": 62,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 277323776,
+      "private_bytes": 137580544,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 106749952,
+          "private": 87719936,
+          "cpu_seconds": 4.09375
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60518400,
+          "private": 13557760,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 94998528,
+          "private": 33632256,
+          "cpu_seconds": 4.59375
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 40.15600000001723,
+      "heartbeat": 71,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 279478272,
+      "private_bytes": 137601024,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 106827776,
+          "private": 85893120,
+          "cpu_seconds": 4.484375
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60518400,
+          "private": 13557760,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 97075200,
+          "private": 35479552,
+          "cpu_seconds": 5.125
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 45.15600000001723,
+      "heartbeat": 80,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 283095040,
+      "private_bytes": 144576512,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 108236800,
+          "private": 89792512,
+          "cpu_seconds": 4.78125
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60518400,
+          "private": 13557760,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 99282944,
+          "private": 38555648,
+          "cpu_seconds": 5.734375
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 50.17200000002049,
+      "heartbeat": 89,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 286048256,
+      "private_bytes": 146534400,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 109019136,
+          "private": 89796608,
+          "cpu_seconds": 5.359375
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60518400,
+          "private": 13557760,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 101453824,
+          "private": 40509440,
+          "cpu_seconds": 6.265625
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 55.17200000002049,
+      "heartbeat": 98,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 288624640,
+      "private_bytes": 148672512,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 109608960,
+          "private": 90570752,
+          "cpu_seconds": 5.53125
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60518400,
+          "private": 13557760,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 103440384,
+          "private": 41873408,
+          "cpu_seconds": 6.859375
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 60.18699999997625,
+      "heartbeat": 107,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 291123200,
+      "private_bytes": 151134208,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 110075904,
+          "private": 91291648,
+          "cpu_seconds": 5.875
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60518400,
+          "private": 13557760,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 105472000,
+          "private": 43614208,
+          "cpu_seconds": 7.53125
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 65.18699999997625,
+      "heartbeat": 116,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 294187008,
+      "private_bytes": 155242496,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 110944256,
+          "private": 93462528,
+          "cpu_seconds": 6.328125
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60518400,
+          "private": 13557760,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 107667456,
+          "private": 45551616,
+          "cpu_seconds": 8.171875
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 70.20299999997951,
+      "heartbeat": 125,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 297127936,
+      "private_bytes": 158019584,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 111800320,
+          "private": 93356032,
+          "cpu_seconds": 6.890625
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60518400,
+          "private": 13557760,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 109752320,
+          "private": 48435200,
+          "cpu_seconds": 8.828125
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 75.20299999997951,
+      "heartbeat": 134,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 299909120,
+      "private_bytes": 159596544,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 112340992,
+          "private": 92958720,
+          "cpu_seconds": 7.40625
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60518400,
+          "private": 13557760,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 111992832,
+          "private": 50409472,
+          "cpu_seconds": 9.34375
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 80.21899999998277,
+      "heartbeat": 142,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 303362048,
+      "private_bytes": 163983360,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 113442816,
+          "private": 94957568,
+          "cpu_seconds": 7.625
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60518400,
+          "private": 13557760,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 114343936,
+          "private": 52797440,
+          "cpu_seconds": 9.921875
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 85.21899999998277,
+      "heartbeat": 151,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 306348032,
+      "private_bytes": 167002112,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 114372608,
+          "private": 96223232,
+          "cpu_seconds": 8.09375
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60518400,
+          "private": 13557760,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 116400128,
+          "private": 54550528,
+          "cpu_seconds": 10.5625
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 90.23399999999674,
+      "heartbeat": 160,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 308662272,
+      "private_bytes": 167956480,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 114860032,
+          "private": 95752192,
+          "cpu_seconds": 8.453125
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60518400,
+          "private": 13557760,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 118226944,
+          "private": 55975936,
+          "cpu_seconds": 11.078125
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 95.23399999999674,
+      "heartbeat": 169,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 311939072,
+      "private_bytes": 171331584,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 115658752,
+          "private": 96772096,
+          "cpu_seconds": 8.921875
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60518400,
+          "private": 13557760,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 120705024,
+          "private": 58331136,
+          "cpu_seconds": 11.796875
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 100.25,
+      "heartbeat": 177,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 314748928,
+      "private_bytes": 176312320,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 116588544,
+          "private": 97943552,
+          "cpu_seconds": 9.1875
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60518400,
+          "private": 13557760,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 122585088,
+          "private": 62140416,
+          "cpu_seconds": 12.671875
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 105.26600000000326,
+      "heartbeat": 186,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 317894656,
+      "private_bytes": 179052544,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 117288960,
+          "private": 98504704,
+          "cpu_seconds": 9.875
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60518400,
+          "private": 13557760,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 125030400,
+          "private": 64319488,
+          "cpu_seconds": 13.640625
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 110.26600000000326,
+      "heartbeat": 194,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 320020480,
+      "private_bytes": 178528256,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 117497856,
+          "private": 96227328,
+          "cpu_seconds": 10.328125
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60518400,
+          "private": 13557760,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 126947328,
+          "private": 66072576,
+          "cpu_seconds": 14.453125
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 115.28100000001723,
+      "heartbeat": 202,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 323284992,
+      "private_bytes": 184508416,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 118681600,
+          "private": 100360192,
+          "cpu_seconds": 10.78125
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60518400,
+          "private": 13557760,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 129028096,
+          "private": 67919872,
+          "cpu_seconds": 15.28125
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    },
+    {
+      "elapsed_seconds": 120.29700000002049,
+      "heartbeat": 211,
+      "heartbeat_advanced": true,
+      "process_count": 5,
+      "summed_rss_bytes_not_unique": 325931008,
+      "private_bytes": 186232832,
+      "processes": [
+        {
+          "pid": 17584,
+          "created": 1796871394.816784,
+          "rss": 119164928,
+          "private": 100114432,
+          "cpu_seconds": 11.1875
+        },
+        {
+          "pid": 10820,
+          "created": 1796871394.9780374,
+          "rss": 60518400,
+          "private": 13557760,
+          "cpu_seconds": 0.078125
+        },
+        {
+          "pid": 14996,
+          "created": 1796871395.046586,
+          "rss": 131190784,
+          "private": 69890048,
+          "cpu_seconds": 16.0
+        },
+        {
+          "pid": 11440,
+          "created": 1796871395.0555856,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.015625
+        },
+        {
+          "pid": 10424,
+          "created": 1796871394.9863825,
+          "rss": 7528448,
+          "private": 1335296,
+          "cpu_seconds": 0.0
+        }
+      ],
+      "missing": 0
+    }
+  ],
+  "error": null,
+  "requested_seconds": 120,
+  "process_mode_requested": "multi",
+  "graceful_exit": true,
+  "leaked_observed_children": [],
+  "executable_sha256": "035a703ea0720aabc7576e643a32d04f3caa33370014e5a65637a3095a79724e",
+  "heartbeats": 211,
+  "private_bytes_delta": 73904128,
+  "passed": true
+}

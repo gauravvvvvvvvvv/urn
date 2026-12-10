@@ -1,0 +1,32 @@
+[
+  {
+    "test": "/dom/historical.html",
+    "status": "OK",
+    "expected": "OK"
+  },
+  {
+    "test": "/fetch/api/basic/header-value-combining.any.html",
+    "status": "OK",
+    "expected": "OK"
+  },
+  {
+    "test": "/fetch/api/basic/header-value-combining.any.sharedworker.html",
+    "status": "OK",
+    "expected": "OK"
+  },
+  {
+    "test": "/fetch/api/basic/header-value-combining.any.worker.html",
+    "status": "OK",
+    "expected": "OK"
+  },
+  {
+    "test": "/fetch/api/basic/header-value-combining.any.serviceworker.html",
+    "status": "ERROR",
+    "expected": "ERROR"
+  },
+  {
+    "test": "/css/css-masking/clip-path/clip-path-circle-001.html",
+    "status": "PASS",
+    "expected": "PASS"
+  }
+]

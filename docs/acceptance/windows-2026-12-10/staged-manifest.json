@@ -1,0 +1,27 @@
+{
+  "scope": "local development only",
+  "browser_revision": "282e8fdae64f7509134d44c8621be2a53653c0ec",
+  "engine_revision": "62c703bc7c48e8577f279db0e63b34be10b73e53",
+  "browser_dirty": true,
+  "engine_dirty": true,
+  "profile": "dev",
+  "features": [
+    "servo-multiprocess",
+    "brave-content-blocking"
+  ],
+  "sha256": {
+    "BROWSER_NOTICES.md": "2e0203c82a5eb15be17527abcd728b18129ae82b836346065e48edba09873264",
+    "Cargo.lock": "97fdd6aad9d84fb78d544c199bb94b8258d0efff486726c70c88abdfa564f19c",
+    "DEVELOPMENT_ONLY.txt": "482bd3d3b8b3f00f3e185425c5850568e258db5f280aac11efc8a6522cb6afe2",
+    "engine.lock": "89d252f4c3d265d56b1687de7bac8cc381779e3e56c2f998e254c5e9646e019e",
+    "ipc-channel-LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+    "ipc-channel-LICENSE-MIT": "62065228e42caebca7e7d7db1204cbb867033de5982ca4009928915e4095f3a3",
+    "libEGL.dll": "870a580b622fad5532930c3381bdb3b3ef1acdffd71474ae9ad016a16ffb3f62",
+    "libGLESv2.dll": "af31f8da621ad169e583aca383681ae78c3706796df9a343e1c0bd59a87e2917",
+    "LICENSE": "2684de17300e0a434686f1ec7f8af6045207a4b457a3fe04b2b9ce655e7c5d50",
+    "SECURITY.md": "a5ed912430a2b49009b3b08a2cc8f48a2e1b4948cf43d8ad566a829fbe999ce5",
+    "servo.lock": "45267985c99f09c0ceecad0082dee28f9406379be219a700472037b941fa93f7",
+    "THIRD_PARTY_NOTICES.md": "6e02cae29fe0c545e15277c3eea860971804b57344fbd02979ff59612e30b814",
+    "urn-browser.exe": "035a703ea0720aabc7576e643a32d04f3caa33370014e5a65637a3095a79724e"
+  }
+}

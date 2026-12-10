@@ -1,5 +1,35 @@
 # Local Windows consolidation acceptance
 
+## Handoff to another Windows device
+
+Clone both `codex/local-consolidation` branches into the same parent directory. The engine companion for this evidence is commit `c7c8dcae67af79687211f62d9adea45b1c53082a`. The guarded installers reconstruct its local dependency overrides from pinned archives.
+
+```powershell
+git clone --branch codex/local-consolidation https://github.com/gauravvvvvvvvvv/urn-engine.git
+git clone --branch codex/local-consolidation https://github.com/gauravvvvvvvvvv/urn.git
+Set-Location urn-engine
+# Open x64 PowerShell 7 with the engine's documented MSVC and LLVM prerequisites.
+. ./scripts/enter-windows-dev.ps1
+cargo info servo-storage@0.8.0
+cargo info ipc-channel@0.23.1
+python upstream/patches/profile-isolation/apply.py --repo . --apply --refresh-lock --allow-network
+python upstream/patches/windows-ipc-bootstrap/apply.py --repo . --apply
+python upstream/patches/windows-ipc-registry/apply.py --repo . --apply
+Set-Location ../urn
+python scripts/build-preview.py --allow-network --test
+pwsh -NoProfile -File scripts/launch-preview.ps1
+```
+
+The cold-cache setup above adds pinned registry archive downloads to the locally verified installation sequence. See the [engine's Windows setup guide](https://github.com/gauravvvvvvvvvv/urn-engine/blob/c7c8dcae67af79687211f62d9adea45b1c53082a/docs/development/local-verification.md) for native prerequisites. The executable and ZIP are local development artifacts. The source branches carry these portable results:
+
+- [Native results](acceptance/windows-2026-12-10/native-browser.json) and [window controls](acceptance/windows-2026-12-10/window-controls.json)
+- [Screenshot](acceptance/windows-2026-12-10/urn-native.png) and [staged SHA-256 manifest](acceptance/windows-2026-12-10/staged-manifest.json)
+- [URN loopback web features](acceptance/windows-2026-12-10/web-platform.json) and [upstream-only Servo WPT](acceptance/windows-2026-12-10/upstream-wpt-tests.json)
+- [Matched performance](acceptance/windows-2026-12-10/matched-performance.json) and [multiprocess endurance](acceptance/windows-2026-12-10/endurance-120s.json)
+- [Remaining release blockers](windows-release-blockers.md)
+
+## Starting revisions
+
 Initial candidate revisions were browser `c32df383c4441b9762b65d8d9be246b39477cf5b` and engine `62c703bc7c48e8577f279db0e63b34be10b73e53`. Fetching both remotes found the same consolidation tips. The isolated checkouts are on `codex/local-consolidation`. Earlier Engine verification and modified files remain in the original checkout.
 
 ## Dependency repair
