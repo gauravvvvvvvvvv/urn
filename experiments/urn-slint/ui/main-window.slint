@@ -761,19 +761,23 @@ export component MainWindow inherits Window {
                 x: Math.max(0px, root.width - 430px);
                 y: 44px;
                 width: Math.min(414px, root.width - 16px);
-                height: Math.min(520px, root.height - 100px);
+                height: Math.min(480px, root.height - 60px);
                 Rectangle {
                     background: ChromeTheme.light ? #ffffff : #171f29;
                     border-color: ChromeTheme.light ? #b4c4d7 : #344454;
                     border-width: 1px;
                     border-radius: 12px;
-                    VerticalLayout {
-                        padding: 12px;
+                    controls := VerticalLayout {
+                        x: 12px;
+                        y: 10px;
+                        width: parent.width - 24px;
+                        height: root.download-storage-error ? 196px : 160px;
+                        alignment: start;
                         spacing: 8px;
-                        Text { text: "Downloads"; font-weight: 650; color: ChromeTheme.light ? #142337 : #eef3fa; }
+                        Text { text: "Downloads"; height: 18px; font-weight: 650; color: ChromeTheme.light ? #142337 : #eef3fa; }
                         Text {
                             text: root.downloads-available ? "Local fixture downloads · 64 MiB per file" : "Downloads are unavailable in this build.";
-                            height: 20px;
+                            height: 16px;
                             color: ChromeTheme.light ? #40536a : #a9b8cb;
                             overflow: elide;
                         }
@@ -807,24 +811,26 @@ export component MainWindow inherits Window {
                         }
                         if root.download-storage-error: Text {
                             text: "Download history could not be saved. Current list is still available.";
-                            height: 34px;
+                            height: 28px;
                             wrap: word-wrap;
                             color: ChromeTheme.light ? #92400e : #fbbf24;
                         }
                         Text {
                             text: root.download-status;
-                            height: 44px;
+                            height: 26px;
                             color: ChromeTheme.light ? #142337 : #eef3fa;
                             wrap: word-wrap;
                             overflow: elide;
                         }
-                        ActionButton {
-                            label: "Clear download list";
-                            enabled: !root.download-active && root.download-log.length > 0;
-                            clicked => { root.clear-download-log(); }
-                        }
+                    }
+                    Rectangle {
+                        x: 12px;
+                        y: controls.y + controls.height + 8px;
+                        width: parent.width - 24px;
+                        height: Math.max(0px, parent.height - self.y - 44px);
                         download-list := Flickable {
-                            vertical-stretch: 1;
+                            width: parent.width;
+                            height: parent.height;
                             viewport-width: self.width;
                             viewport-height: Math.max(self.height, (root.active-downloads.length + root.download-log.length) * 36px
                                 + (root.website-attachment-active ? 76px : 0px));
@@ -876,6 +882,14 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
+                    }
+                    ActionButton {
+                        x: 12px;
+                        y: parent.height - 38px;
+                        width: parent.width - 24px;
+                        label: "Clear download list";
+                        enabled: !root.download-active && root.download-log.length > 0;
+                        clicked => { root.clear-download-log(); }
                     }
                 }
             }
