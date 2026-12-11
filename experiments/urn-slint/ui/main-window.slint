@@ -773,8 +773,9 @@ export component MainWindow inherits Window {
                         Text { text: "Downloads"; font-weight: 650; color: ChromeTheme.light ? #142337 : #eef3fa; }
                         Text {
                             text: root.downloads-available ? "Local fixture downloads · 64 MiB per file" : "Downloads are unavailable in this build.";
+                            height: 20px;
                             color: ChromeTheme.light ? #40536a : #a9b8cb;
-                            wrap: word-wrap;
+                            overflow: elide;
                         }
                         Rectangle {
                             visible: root.downloads-available;
@@ -806,13 +807,16 @@ export component MainWindow inherits Window {
                         }
                         if root.download-storage-error: Text {
                             text: "Download history could not be saved. Current list is still available.";
+                            height: 34px;
                             wrap: word-wrap;
                             color: ChromeTheme.light ? #92400e : #fbbf24;
                         }
                         Text {
                             text: root.download-status;
+                            height: 44px;
                             color: ChromeTheme.light ? #142337 : #eef3fa;
                             wrap: word-wrap;
+                            overflow: elide;
                         }
                         ActionButton {
                             label: "Clear download list";
