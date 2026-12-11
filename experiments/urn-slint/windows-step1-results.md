@@ -50,9 +50,19 @@ The real Servo regression checked strong-validator continuation and rejected a
 changed ETag, an incorrect range, an ignored range, weak validators, and a
 second interruption. The Windows sink regression exercised independent
 cancellation and verified the exact resumed file and its NTFS zone marker.
-The rebuilt native window opened and loaded the loopback page. Interactive
-acceptance of the new download controls remains open because the Windows
-desktop locked during the session.
+In the borrowed-UI Windows build, the toolbar button opened Downloads and the
+native Save As dialog accepted two distinct destinations. Both jobs showed
+live byte counts at once. Cancelling the first removed its partial file and
+the second continued to 8,388,608 bytes, matching the fixture byte-for-byte
+with `ZoneId=3`.
+
+The interrupted direct fixture logged HTTP 200 followed by HTTP 206. The
+fixture only serves the continuation for the expected offset, `If-Range`,
+and identity encoding. The browser saved all 94,208 expected bytes and
+preserved the same Windows zone marker. A subsequent run with a changed
+ETag reached the 206 response but published no file. Closing native Save As
+with Cancel before approval produced zero matching requests. The acceptance
+directory contained no leftover partial files.
 
 Direct transfers omit authentication and reject redirects. Resume after a
 browser restart, multiple simultaneous website attachments, other DPI settings
