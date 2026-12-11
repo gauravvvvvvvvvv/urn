@@ -434,14 +434,24 @@ export component MainWindow inherits Window {
         address-input.select-all();
     }
 
+    function side-tab-offset(index: int) -> length {
+        let first-heading = root.collapsed-tabs || root.tabs.length == 0 ? 0px : 24px;
+        let second-heading = !root.collapsed-tabs && root.pinned-tabs > 0
+            && root.pinned-tabs < root.tabs.length && index >= root.pinned-tabs ? 28px : 0px;
+        return index * 38px + first-heading + second-heading;
+    }
+
     public function reveal-active-tab() {
         if root.vertical-tabs {
-            let offset = root.active-tab-index * 38px;
+            let offset = root.side-tab-offset(root.active-tab-index);
             if offset < -side-tabs.viewport-y {
                 side-tabs.viewport-y = -offset;
             } else if offset + 38px > side-tabs.height - side-tabs.viewport-y {
                 side-tabs.viewport-y = side-tabs.height - offset - 38px;
             }
+            side-tabs.viewport-y = Math.min(0px, Math.max(
+                side-tabs.height - side-tabs.viewport-height, side-tabs.viewport-y
+            ));
             return;
         }
         tab-strip.viewport-x = Math.min(
@@ -663,6 +673,36 @@ export component MainWindow inherits Window {
                     clicked => { root.toggle-bookmark(); }
                 }
 
+                if !root.vertical-tabs: ChromeButton {
+                    width: 36px;
+                    accessible-label: "Use vertical tabs";
+                    clicked => { root.tab-layout-changed(true, root.collapsed-tabs); }
+                    Image {
+                        source: @image-url("../assets/zen-sidebar.svg");
+                        x: 9px;
+                        y: 8px;
+                        width: 18px;
+                        height: 18px;
+                        colorize: ChromeTheme.light ? #40536a : #c5d1df;
+                    }
+                }
+
+                if root.downloads-available: ChromeButton {
+                    width: 36px;
+                    accessible-label: root.download-active ? "Downloads in progress" : "Downloads";
+                    highlighted: root.download-active;
+                    clicked => { root.show-downloads(); }
+                    Image {
+                        source: @image-url("../assets/zen-downloads.svg");
+                        x: 9px;
+                        y: 8px;
+                        width: 18px;
+                        height: 18px;
+                        colorize: root.download-active ? (ChromeTheme.light ? #255e92 : #a5b4fc)
+                            : (ChromeTheme.light ? #40536a : #c5d1df);
+                    }
+                }
+
                 ChromeButton {
                     width: 36px;
                     label: "⋮";
@@ -718,9 +758,9 @@ export component MainWindow inherits Window {
             }
             download-panel := PopupWindow {
                 close-policy: close-on-click-outside;
-                x: Math.max(0px, root.width - 410px);
+                x: Math.max(0px, root.width - 430px);
                 y: 44px;
-                width: Math.min(394px, root.width - 16px);
+                width: Math.min(414px, root.width - 16px);
                 height: Math.min(520px, root.height - 100px);
                 Rectangle {
                     background: ChromeTheme.light ? #ffffff : #171f29;
@@ -732,7 +772,7 @@ export component MainWindow inherits Window {
                         spacing: 8px;
                         Text { text: "Downloads"; font-weight: 650; color: ChromeTheme.light ? #142337 : #eef3fa; }
                         Text {
-                            text: root.downloads-available ? "Enter a loopback attachment URL. Up to three direct downloads can run at once (64 MiB each)." : "Direct attachments require the owned-download build.";
+                            text: root.downloads-available ? "Local fixture downloads · 64 MiB per file" : "Downloads are unavailable in this build.";
                             color: ChromeTheme.light ? #40536a : #a9b8cb;
                             wrap: word-wrap;
                         }
@@ -743,6 +783,7 @@ export component MainWindow inherits Window {
                             border-width: 1px;
                             border-color: ChromeTheme.light ? #b4c4d7 : #344454;
                             download-url := TextInput {
+                                accessible-label: "Loopback attachment URL";
                                 x: 6px;
                                 width: parent.width - 12px;
                                 height: parent.height;
@@ -759,7 +800,7 @@ export component MainWindow inherits Window {
                             }
                         }
                         ActionButton {
-                            label: "Save attachment";
+                            label: "Save from URL…";
                             enabled: root.download-start-available;
                             clicked => { root.start-download(download-url.text); }
                         }
@@ -942,21 +983,35 @@ export component MainWindow inherits Window {
             vertical-stretch: 1;
             Rectangle {
                 visible: root.vertical-tabs && !root.page-fullscreen;
-                width: !self.visible ? 0px : root.collapsed-tabs ? 50px : 208px;
-                background: ChromeTheme.light ? #e8eef7 : #10141c;
+                width: !self.visible ? 0px : root.collapsed-tabs ? 50px : 228px;
+                background: ChromeTheme.light ? #e8ebf5 : #131729;
 
                 VerticalLayout {
-                    padding: 4px;
-                    spacing: 3px;
-                    ChromeButton {
-                        width: 42px;
-                        label: root.collapsed-tabs ? "›" : "‹";
-                        accessible-label: root.collapsed-tabs ? "Expand tab sidebar" : "Collapse tab sidebar";
-                        clicked => { root.tab-layout-changed(true, !root.collapsed-tabs); }
+                    padding: 5px;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 4px;
+                        ChromeButton {
+                            width: 36px;
+                            accessible-label: root.collapsed-tabs ? "Expand tab sidebar" : "Collapse tab sidebar";
+                            clicked => { root.tab-layout-changed(true, !root.collapsed-tabs); }
+                            Image {
+                                source: @image-url("../assets/zen-sidebar.svg");
+                                x: 9px;
+                                y: 8px;
+                                width: 18px;
+                                height: 18px;
+                                colorize: ChromeTheme.light ? #40536a : #c5d1df;
+                            }
+                        }
+                        if !root.collapsed-tabs: ActionButton {
+                            label: "New tab";
+                            clicked => { root.new-tab(); }
+                        }
                     }
                     side-tabs := Flickable {
                         vertical-stretch: 1;
-                        viewport-height: root.tabs.length * 38px;
+                        viewport-height: Math.max(self.height, root.side-tab-offset(root.tabs.length));
                         viewport-width: self.width;
                         interactive: false;
                         TouchArea {
@@ -970,9 +1025,28 @@ export component MainWindow inherits Window {
                                 accept
                             }
                         }
+                        if !root.collapsed-tabs && root.tabs.length > 0: Text {
+                            x: 8px;
+                            height: 24px;
+                            text: root.pinned-tabs > 0 ? "Pinned" : "Tabs";
+                            vertical-alignment: center;
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: ChromeTheme.light ? #40536a : #a9b8cb;
+                        }
+                        if !root.collapsed-tabs && root.pinned-tabs > 0 && root.pinned-tabs < root.tabs.length: Text {
+                            x: 8px;
+                            y: root.side-tab-offset(root.pinned-tabs) - 28px;
+                            height: 28px;
+                            text: "Tabs";
+                            vertical-alignment: center;
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: ChromeTheme.light ? #40536a : #a9b8cb;
+                        }
                         for tab[index] in root.tabs: BrowserTabButton {
                             x: 0px;
-                            y: index * 38px;
+                            y: root.side-tab-offset(index);
                             width: side-tabs.width;
                             height: 35px;
                             vertical: true;
@@ -987,11 +1061,15 @@ export component MainWindow inherits Window {
                             dragged(steps) => { root.move-tab(index, Math.max(0, Math.min(root.tabs.length - 1, index + steps))); }
                         }
                     }
-                    ChromeButton {
-                        width: 42px;
+                    if root.collapsed-tabs: ChromeButton {
+                        width: 40px;
                         label: "+";
                         accessible-label: "New tab";
                         clicked => { root.new-tab(); }
+                    }
+                    if !root.collapsed-tabs: ActionButton {
+                        label: "History";
+                        clicked => { history-panel.show(); }
                     }
                 }
             }

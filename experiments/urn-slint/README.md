@@ -11,6 +11,22 @@ unavailable: only literal loopback fixtures are permitted by the address handler
 and engine request policy. The renderer sandbox is not verified, so use only
 controlled fixtures and no sensitive data. Bookmarks, history, tab sessions and appearance are memory-only by default; opt in to a separate fixture-only profile with `--preview-profile`.
 
+## Browser UI sources
+
+The native shell uses the imported Hermes Browser and Talaria implementation.
+The vertical sidebar separates pinned and regular tabs following
+[Arc's sidebar](https://arc.net/) and [Zen's compact mode](https://zen-browser.app/whatsnew/?v=1.22b).
+The [Brave download bubble](https://github.com/brave/brave-browser/issues/34451)
+informs the toolbar entry point. The sidebar History shortcut follows the
+[Vivaldi panel workflow](https://vivaldi.com/desktop/).
+
+The downloads and sidebar SVGs come from the MPL-2.0 Zen Browser source at
+`137e73850fc14c6e559bf0a9cfa29a1fd3c6a763`.
+The Firefox-specific preprocessing and context-fill attributes were replaced
+for local Slint image tinting. Original sources
+([downloads](https://github.com/zen-browser/desktop/blob/137e73850fc14c6e559bf0a9cfa29a1fd3c6a763/src/browser/themes/shared/zen-icons/nucleo/downloads.svg)
+and [sidebar](https://github.com/zen-browser/desktop/blob/137e73850fc14c6e559bf0a9cfa29a1fd3c6a763/src/browser/themes/shared/zen-icons/nucleo/sidebar.svg)).
+
 ## Windows build and acceptance
 
 Preferred automated local workflow (run from the URN root after dot-sourcing
