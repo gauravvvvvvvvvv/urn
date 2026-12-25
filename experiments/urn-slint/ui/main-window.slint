@@ -16,6 +16,7 @@ export struct AddressSuggestion {
     label: string,
     address: string,
     tab-index: int,
+    command: string,
 }
 
 export struct BookmarkTile {
@@ -374,6 +375,7 @@ export component MainWindow inherits Window {
     callback discard-website-attachment();
     in property <bool> pending-attachment;
     callback save-pending-attachment();
+    public function show-history() { history-panel.show(); }
     public function show-downloads() { download-panel.show(); }
     callback clear-download-log();
     in property <bool> profile-available;
@@ -386,6 +388,7 @@ export component MainWindow inherits Window {
     callback toggle-shield();
     callback browser-action(string);
     in property <bool> new-tab-gradient;
+    in property <bool> command-mode;
     in property <[AddressSuggestion]> suggestions;
     in-out property <int> selected-suggestion: -1;
     out property <bool> address-focused: address-input.has-focus;
@@ -393,6 +396,18 @@ export component MainWindow inherits Window {
 
     public function accept-suggestion(index: int) {
         if index >= 0 && index < root.suggestions.length {
+            let action = root.suggestions[index].command;
+            if action != "" {
+                root.address = root.committed-address;
+                root.address-edited("");
+                root.focus-web-content();
+                if action == "downloads" { download-panel.show(); }
+                else if action == "history" { history-panel.show(); }
+                else if action == "layout" { root.tab-layout-changed(!root.vertical-tabs, false); }
+                else if action == "new" { root.new-tab(); }
+                else { root.browser-action(action); }
+                return;
+            }
             if root.suggestions[index].tab-index >= 0 {
                 root.select-tab(root.suggestions[index].tab-index);
                 root.focus-web-content();
@@ -426,6 +441,13 @@ export component MainWindow inherits Window {
 
     public function focus-web-content() {
         web-view-focus.focus();
+    }
+
+    public function quick-commands() {
+        root.address = ">";
+        address-input.focus();
+        address-input.set-selection-offsets(1, 1);
+        root.address-edited(root.address);
     }
 
     public function focus-address-bar() {
@@ -464,7 +486,7 @@ export component MainWindow inherits Window {
         );
     }
 
-    title: page-title + " — URN · Local preview";
+    title: page-title + " — URN";
     no-frame: true;
     callback drag-window();
     callback close-window();
@@ -636,7 +658,7 @@ export component MainWindow inherits Window {
                         x: 38px;
                         width: parent.width - 48px;
                         height: parent.height;
-                        text: "Enter a local fixture address";
+                        text: "Local address   ·   Ctrl+K for commands";
                         color: ChromeTheme.light ? #4b6179 : #a9b8cb;
                         font-size: 13px;
                         vertical-alignment: center;
@@ -657,7 +679,7 @@ export component MainWindow inherits Window {
                         accepted => {
                             if root.selected-suggestion >= 0 {
                                 root.accept-suggestion(root.selected-suggestion);
-                            } else {
+                            } else if !root.command-mode {
                                 root.address-edited("");
                                 root.navigate(self.text);
                             }
@@ -705,7 +727,14 @@ export component MainWindow inherits Window {
 
                 ChromeButton {
                     width: 36px;
-                    label: "⋮";
+                    for dot in [0, 1, 2]: Rectangle {
+                        width: 3px;
+                        height: 3px;
+                        border-radius: 1.5px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2 + (dot - 1) * 6px;
+                        background: ChromeTheme.light ? #40536a : #c5d1df;
+                    }
                     accessible-label: "Browser menu";
                     clicked => { browser-menu.show(); }
                 }
@@ -907,8 +936,9 @@ export component MainWindow inherits Window {
                     VerticalLayout {
                         padding: 12px;
                         spacing: 8px;
-                        Text { text: "Recent history"; font-weight: 650; color: ChromeTheme.light ? #142337 : #eef3fa; }
+                        Text { height: 22px; text: "Recent history"; font-weight: 650; color: ChromeTheme.light ? #142337 : #eef3fa; }
                         HorizontalLayout {
+                            height: 30px;
                             spacing: 4px;
                             ActionButton {
                                 label: root.record-history ? "Pause recording" : "Resume recording";
@@ -921,7 +951,7 @@ export component MainWindow inherits Window {
                             }
                         }
                         if root.recent-pages.length == 0: Text {
-                            text: "No completed fixture visits";
+                            height: 24px; text: "No completed fixture visits";
                             color: ChromeTheme.light ? #40536a : #a9b8cb;
                         }
                         history-list := Flickable {
@@ -929,6 +959,7 @@ export component MainWindow inherits Window {
                             viewport-width: self.width;
                             viewport-height: Math.max(self.height, root.recent-pages.length * 36px);
                             VerticalLayout {
+                                y: 0px;
                                 width: history-list.viewport-width;
                                 height: root.recent-pages.length * 36px;
                                 spacing: 2px;
@@ -1174,7 +1205,7 @@ export component MainWindow inherits Window {
                             }
 
                             Text {
-                                text: "URN · Local preview";
+                                text: "URN";
                                 color: (ChromeTheme.light ? #142337 : #eef3fa);
                                 font-size: 28px;
                                 font-weight: 650;
@@ -1182,7 +1213,7 @@ export component MainWindow inherits Window {
                             }
 
                             Text {
-                                text: "Controlled local rendering preview";
+                                text: "Local preview   ·   Loopback only";
                                 color: ChromeTheme.light ? #4b6179 : #8c99a9;
                                 font-size: 14px;
                                 horizontal-alignment: center;
@@ -1246,11 +1277,22 @@ export component MainWindow inherits Window {
                                 }
                             }
 
-                            Text {
-                                text: "External browsing and search are disabled in this preview.";
-                                color: ChromeTheme.light ? #4b6179 : #8492a4;
-                                font-size: 12px;
-                                horizontal-alignment: center;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                height: 30px;
+                                ActionButton {
+                                    label: new-tab-content.width >= 390px ? "Quick Commands   Ctrl+K" : "Commands";
+                                    highlighted: true;
+                                    clicked => { root.quick-commands(); }
+                                }
+                                if new-tab-content.width >= 390px: ActionButton {
+                                    label: "History   Ctrl+H";
+                                    clicked => { root.show-history(); }
+                                }
+                                if root.downloads-available && new-tab-content.width >= 390px: ActionButton {
+                                    label: "Downloads   Ctrl+J";
+                                    clicked => { root.show-downloads(); }
+                                }
                             }
 
                             if root.bookmarks.length > 0: Text {
@@ -1425,11 +1467,12 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-                if root.address-focused && root.suggestions.length > 0 && !root.page-fullscreen: Rectangle {
+                if root.address-focused && root.suggestions.length > 0 && !root.page-fullscreen: suggestion-panel := Rectangle {
                     x: Math.min(146px, parent.width / 4);
                     y: 1px;
-                    width: parent.width - self.x - 10px;
-                    height: 10px + root.suggestions.length * 42px;
+                    width: Math.min(root.command-mode ? 560px : parent.width, parent.width - self.x - 10px);
+                    property <length> row-height: Math.min(42px, (parent.height - 12px) / Math.max(1, root.suggestions.length));
+                    height: 10px + root.suggestions.length * self.row-height;
                     background: ChromeTheme.light ? #ffffff : #171f29;
                     border-color: ChromeTheme.light ? #b4c4d7 : #344454;
                     border-width: 1px;
@@ -1437,14 +1480,34 @@ export component MainWindow inherits Window {
                     VerticalLayout {
                         padding: 5px;
                         for suggestion[i] in root.suggestions: Rectangle {
-                            height: 42px;
+                            height: suggestion-panel.row-height;
                             border-radius: 6px;
                             background: row.has-hover || root.selected-suggestion == i
                                 ? (ChromeTheme.light ? #dce7f2 : #263746) : transparent;
                             accessible-role: button;
                             accessible-label: suggestion.label;
                             accessible-action-default => { root.accept-suggestion(i); }
-                            VerticalLayout {
+                            if root.command-mode: HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                spacing: 8px;
+                                Text {
+                                    text: suggestion.label;
+                                    vertical-alignment: center;
+                                    font-size: 14px;
+                                    font-weight: 550;
+                                    color: ChromeTheme.light ? #142337 : #eef3fa;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: suggestion.address;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                    font-size: 12px;
+                                    color: ChromeTheme.light ? #255e92 : #a5b4fc;
+                                }
+                            }
+                            if !root.command-mode: VerticalLayout {
                                 padding-left: 10px;
                                 padding-right: 10px;
                                 alignment: center;
@@ -1453,7 +1516,7 @@ export component MainWindow inherits Window {
                                     color: ChromeTheme.light ? #142337 : #eef3fa;
                                     overflow: elide;
                                 }
-                                Text {
+                                if suggestion-panel.row-height >= 36px: Text {
                                     text: suggestion.address;
                                     color: ChromeTheme.light ? #40536a : #a9b8cb;
                                     font-size: 11px;

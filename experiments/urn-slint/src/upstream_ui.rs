@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Adapted from Hermes Browser / Talaria, Copyright Kayk Caputo and contributors.
+#[path = "quick_commands.rs"]
+mod quick_commands;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -150,7 +152,15 @@ pub fn connect_ui_callbacks(
         };
         let query: String = input.trim().chars().take(4096).collect::<String>().to_lowercase();
         let mut results = Vec::new();
-        if !query.is_empty() {
+        let commands = input.starts_with('>');
+        window.set_command_mode(commands);
+        if commands {
+            for (action, label, hint) in quick_commands::matches(&query, window.get_vertical_tabs()) {
+                results.push(AddressSuggestion {
+                    label: label.into(), address: hint.into(), tab_index: -1, command: action.into(),
+                });
+            }
+        } else if !query.is_empty() {
             let browser = suggestion_controller.borrow();
             let mut seen = HashSet::new();
             for (index, tab) in browser.tabs().enumerate() {
@@ -164,6 +174,7 @@ pub fn connect_ui_callbacks(
                     results.push(AddressSuggestion {
                         label: format!("Switch to tab · {}", state.page_title()).into(),
                         address: state.url().into(),
+                        command: Default::default(),
                         tab_index: i32::try_from(index).unwrap_or(i32::MAX),
                     });
                 }
@@ -181,7 +192,7 @@ pub fn connect_ui_callbacks(
                     results.push(AddressSuggestion {
                         label: bookmark.label,
                         address: bookmark.address,
-                        tab_index: -1,
+                        tab_index: -1, command: Default::default(),
                     });
                 }
             }
@@ -189,11 +200,11 @@ pub fn connect_ui_callbacks(
                 if results.len() == 6 { break; }
                 if (entry.address.to_lowercase().contains(&query) || entry.label.to_lowercase().contains(&query))
                     && seen.insert(entry.address.to_string()) {
-                    results.push(AddressSuggestion { label: entry.label, address: entry.address, tab_index: -1 });
+                    results.push(AddressSuggestion { label: entry.label, address: entry.address, tab_index: -1, command: Default::default() });
                 }
             }
         }
-        window.set_selected_suggestion(-1);
+        window.set_selected_suggestion(if commands && !results.is_empty() { 0 } else { -1 });
         window.set_suggestions(ModelRc::new(VecModel::from(results)));
     });
 
@@ -420,7 +431,9 @@ pub fn connect_native_keyboard_input(
                 WindowEvent::KeyboardInput { event, .. } => {
                     let suggestion_count =
                         i32::try_from(window.get_suggestions().row_count()).unwrap_or(i32::MAX);
-                    if window.get_address_focused() && suggestion_count > 0 && modifiers.is_empty()
+                    if window.get_address_focused() && modifiers.is_empty()
+                        && (suggestion_count > 0 || (window.get_address().starts_with('>')
+                            && event.logical_key == Key::Named(winit::keyboard::NamedKey::Escape)))
                     {
                         use winit::keyboard::NamedKey;
                         let selected = window.get_selected_suggestion();
@@ -444,6 +457,10 @@ pub fn connect_native_keyboard_input(
                             }
                             Key::Named(NamedKey::Escape) => {
                                 if event.state == ElementState::Pressed {
+                                    if window.get_address().starts_with('>') {
+                                        window.set_address(window.get_committed_address());
+                                        window.invoke_focus_web_content();
+                                    }
                                     window.invoke_address_edited("".into());
                                 }
                                 true
@@ -495,6 +512,9 @@ pub fn connect_native_keyboard_input(
 #[derive(Debug, PartialEq)]
 enum Shortcut {
     Command(BrowserCommand),
+    QuickCommands,
+    Downloads,
+    History,
     AddressBar,
     NewTab,
     CloseTab,
@@ -517,6 +537,9 @@ fn browser_shortcut(
     let primary = (modifiers.control_key() || modifiers.super_key()) && !modifiers.alt_key();
     Some(match key {
         Key::Character(key) if primary => match key.to_ascii_lowercase().as_str() {
+            "k" if !modifiers.shift_key() => Shortcut::QuickCommands,
+            "j" if !modifiers.shift_key() && !page_fullscreen => Shortcut::Downloads,
+            "h" if !modifiers.shift_key() && !page_fullscreen => Shortcut::History,
             "l" => Shortcut::AddressBar,
             "t" if modifiers.shift_key() => Shortcut::ReopenTab,
             "t" => Shortcut::NewTab,
@@ -572,7 +595,9 @@ fn handle_browser_shortcut(
 
     match shortcut {
         Shortcut::Command(command) => controller.borrow_mut().queue_command(command),
-        Shortcut::AddressBar | Shortcut::NewTab => {
+        Shortcut::Downloads => window.invoke_show_downloads(),
+        Shortcut::History => window.invoke_show_history(),
+        Shortcut::QuickCommands | Shortcut::AddressBar | Shortcut::NewTab => {
             if web_view_focused.replace(false) {
                 controller
                     .borrow_mut()
@@ -587,7 +612,11 @@ fn handle_browser_shortcut(
                 controller.borrow_mut().open_tab();
                 sync_ui(window, &controller.borrow());
             }
-            window.invoke_focus_address_bar();
+            if shortcut == Shortcut::QuickCommands {
+                window.invoke_quick_commands();
+            } else {
+                window.invoke_focus_address_bar();
+            }
         }
         Shortcut::ReopenTab => {
             if controller.borrow().tabs().len() >= super::MAX_TABS { return true; }

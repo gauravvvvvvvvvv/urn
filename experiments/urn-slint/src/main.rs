@@ -391,7 +391,7 @@ fn validate_preview_session(snapshot: &session_store::Snapshot) -> std::io::Resu
 fn refresh_history(w: &MainWindow, library: &library::Library) {
     use slint::{ModelRc, VecModel};
     let entries = library.history().iter().map(|entry| AddressSuggestion {
-        address: entry.url.as_str().into(), label: entry.label().into(), tab_index: -1,
+        address: entry.url.as_str().into(), label: entry.label().into(), tab_index: -1, command: Default::default(),
     }).collect::<Vec<_>>();
     w.set_recent_pages(ModelRc::new(VecModel::from(entries)));
 }

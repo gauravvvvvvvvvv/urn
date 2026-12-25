@@ -27,6 +27,15 @@ for local Slint image tinting. Original sources
 ([downloads](https://github.com/zen-browser/desktop/blob/137e73850fc14c6e559bf0a9cfa29a1fd3c6a763/src/browser/themes/shared/zen-icons/nucleo/downloads.svg)
 and [sidebar](https://github.com/zen-browser/desktop/blob/137e73850fc14c6e559bf0a9cfa29a1fd3c6a763/src/browser/themes/shared/zen-icons/nucleo/sidebar.svg)).
 
+## Quick Commands
+
+Press **Ctrl+K** or type `>` at the start of the address bar. Filter by name
+or shortcut, use the arrow keys, then press Enter or click a result. Escape
+restores the current address. Try `>tab`, `>zoom` or `>history`. Ctrl+H opens
+History and Ctrl+J opens Downloads directly in the integrated build. Commands
+come from a fixed local list. Web titles, URLs and bookmarks cannot register
+commands. Normal address entry still uses the literal loopback policy.
+
 ## Windows build and acceptance
 
 Preferred automated local workflow (run from the URN root after dot-sourcing
