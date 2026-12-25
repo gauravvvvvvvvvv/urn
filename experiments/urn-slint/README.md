@@ -209,3 +209,29 @@ General-site downloads, resume across sessions, files over 64 MiB, native GPU te
 permission UI, verified site-data persistence, renderer confinement and real-site
 compatibility remain outside the verified Windows preview. The existing native
 host remains available.
+
+## Windows isolation gates
+
+Run these from the URN root with the verified engine and patched Servo
+checkout. For an existing Windows IPC registry installation, first update
+the reviewed IPC source. Fresh registry installs include the change.
+
+~~~powershell
+python ../urn-engine/upstream/patches/windows-ipc-registry/apply.py --repo ../urn-engine --upgrade-local-channel --apply
+~~~
+
+Use the Cargo configuration and staged ANGLE directory from your local
+verification run. The following commands assume its directory is in $evidence.
+
+~~~powershell
+$env:PATH = "$evidence/stage;$env:PATH"
+cargo test --locked --offline --manifest-path experiments/urn-slint/Cargo.toml --config "$evidence/servo.toml" --features renderer-confinement-gate --test container-ipc
+cargo test --locked --offline --manifest-path experiments/urn-slint/Cargo.toml --config "$evidence/servo.toml" --features renderer-confinement-gate --test renderer-confinement
+~~~
+
+Both gates are currently red. The first exercises the IPC bootstrap using
+a fixed scalar and a reply endpoint. It observes an AppContainer host-pipe
+connection failure after successful local channel creation. The second
+requires Windows denials and actual Servo JavaScript and pixel output. A
+direct socket timeout fails this gate. The ordinary integrated service
+tests exercise loopback functionality and do not establish isolation.

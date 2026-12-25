@@ -10488,6 +10488,7 @@ dependencies = [
 name = "urn-slint"
 version = "0.1.0"
 dependencies = [
+ "ipc-channel",
  "keyboard-types 0.8.3",
  "raw-window-handle",
  "servo-net",
@@ -10495,6 +10496,7 @@ dependencies = [
  "slint-build",
  "talaria-core",
  "urn-engine",
+ "urn-engine-sandbox",
  "windows-sys 0.61.2",
 ]
 
